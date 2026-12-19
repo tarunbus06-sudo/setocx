@@ -22,6 +22,8 @@ def local_only(request: Request):
         raise HTTPException(403, "localhost only")
 
 # ---------- helpers ----------
+BACKUP_OF = {"kraken": "coinbase", "yahoo-bars": "alpaca-bars", "yahoo-rss": "alpaca-news"}   # only used while the main source fails
+
 def sources(conn, now=None):
     now = now or time.time(); out = []
     for r in conn.execute("SELECT * FROM source_health ORDER BY name"):
@@ -30,6 +32,10 @@ def sources(conn, now=None):
         if r["last_error"] and (not r["last_ok_at"] or (r["last_error_at"] or 0) >= r["last_ok_at"]):
             s["error"] = r["last_error"]
         out.append(s)
+    fresh = {s["name"] for s in out if not s["stale"]}
+    for s in out:                                                       # an idle backup is not a fault
+        if s["stale"] and BACKUP_OF.get(s["name"]) in fresh:
+            s["stale"] = False; s["standby"] = True
     return out
 
 def last_close(conn, symbol):

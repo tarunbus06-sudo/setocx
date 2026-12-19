@@ -393,3 +393,14 @@ def test_retired_ideas_do_not_enter_the_track_record(tmp_path):
     assert conn.execute("SELECT strategy FROM ideas WHERE id='a'").fetchone()[0] == "champion"
     t = paper.track_record(conn)
     assert t["paperTrades"] == 1 and t["avgR"] == 2.0
+
+
+def test_an_idle_backup_source_is_standby_but_a_dead_main_source_is_stale(tmp_path):
+    from tradebot import api
+    c = db.connect(str(tmp_path / "s.db")); now = 1_800_000_000
+    def put(n, age): c.execute("INSERT OR REPLACE INTO source_health(name,last_ok_at) VALUES(?,?)", (n, now - age))
+    put("coinbase", 60); put("kraken", 99999)
+    s = {x["name"]: x for x in api.sources(c, now)}
+    assert not s["kraken"]["stale"] and s["kraken"]["standby"] and not s["coinbase"]["stale"]
+    put("coinbase", 99999)
+    assert all(x["stale"] for x in api.sources(c, now))

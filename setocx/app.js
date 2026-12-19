@@ -71,7 +71,7 @@ V.settings=()=>`<div class="pagehead"><div><h1>Settings</h1><p class="sub">Appea
  <div class="grid g11"><div class="stack">${card('Appearance',`<div class="field"><label>Theme</label>${SX.seg(['light','dark','system'],S.theme,'theme')}</div>`)}
  ${card('Preferences',`<div class="field"><label>Default chart period</label>${SX.seg(SX.PERIODS,S.defPeriod,'defperiod')}</div>`)}
  ${card('General',`<dl class="kv"><dt>Version</dt><dd>1.0.0 (design build)</dd><dt>Mode</dt><dd>Paper only, no execution</dd><dt>Markets</dt><dd>US stocks, crypto</dd><dt>Charts</dt><dd>TradingView Lightweight Charts™ by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView, Inc.</a></dd></dl>`)}</div>
- <div class="stack">${card('Data sources',`<table><tbody>${S.feed.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="r small mut">${SX.time(s.lastOkAt)}</td><td class="r"><span class="dot ${s.stale?'warn':'pos'}"></span>${s.stale?'Stale':'OK'}</td></tr>`).join('')}</tbody></table>`)}
+ <div class="stack">${card('Data sources',`<table><tbody>${S.feed.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="r small mut">${SX.time(s.lastOkAt)}</td><td class="r"><span class="dot ${s.stale?'warn':'pos'}"></span>${s.stale?'Stale':s.standby?'Backup, not needed now':'OK'}</td></tr>`).join('')}</tbody></table>`)}
  ${card('Engine API',`<div class="field"><label for="api">Base URL (optional)</label><input id="api" placeholder="http://localhost:8000" value="${esc(S.api)}"></div><button class="btn sec sm" data-act="apitest">Test connection</button><p class="small mut">${SX.live?'Connected to the engine.':'Engine not reachable, showing demo data.'} Save a URL and reload to switch.</p>`)}</div></div>`;
 
 /* ---------- shell ---------- */

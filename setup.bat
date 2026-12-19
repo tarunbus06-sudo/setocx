@@ -41,7 +41,7 @@ echo.
 echo  Done. Keep this folder where it is, because the shortcut points to it.
 if defined SETOCX_NO_START exit /b 0
 echo  Starting SETOCX...
-start "SETOCX" /min "%~dp0desktop\start-setocx.bat"
+start "SETOCX" /min cmd /c ""%~dp0desktop\start-setocx.bat""
 timeout /t 5 >nul
 exit /b 0
 
