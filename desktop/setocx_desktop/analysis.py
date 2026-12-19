@@ -67,7 +67,7 @@ def schema(batch=False):
 
 def eligible(c, now=None):
     """Only ideas that passed ALL engine gates (buy/sell), still open, not expired."""
-    return c.execute("SELECT * FROM ideas WHERE status='open' AND strategy='news+price' AND signal IN ('buy','sell') AND expires_at>? ORDER BY score DESC LIMIT ?",
+    return c.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' AND signal IN ('buy','sell') AND expires_at>? ORDER BY score DESC LIMIT ?",
                      (now or time.time(), MAX_IDEAS_PER_RUN)).fetchall()
 
 def _iso(t):

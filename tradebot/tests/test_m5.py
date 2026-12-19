@@ -279,7 +279,7 @@ def test_live_spike_idea_needs_spike_then_confirming_bar(tmp_path):
     assert ideas[0]["evidence_against"] and ideas[0]["signal"] == "buy"
     ids = ranker.save(conn, ideas)
     assert len(ids) == 1 and ranker.save(conn, ideas) == []                    # deduped within the strategy
-    nid = ranker.save(conn, [{**ideas[0], "strategy": "news+price"}])          # but strategies are tracked independently
+    nid = ranker.save(conn, [{**ideas[0], "strategy": "champion"}])          # but strategies are tracked independently
     assert len(nid) == 1
     # a down-closing last bar breaks the confirmation
     conn.execute("UPDATE candles SET close=open*0.98 WHERE ts=?", (last_ts,)); conn.commit()
@@ -340,17 +340,18 @@ def test_banner_and_exploratory_runs_in_analytics(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "VALIDATION", "backtested")
     assert c.get("/api/feed").json()["banner"] is None
 
-def test_forward_counter_resets_when_model_version_changes(tmp_path, monkeypatch):
+def test_forward_counter_spans_rules_v13_family_but_not_older_versions(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "a.db"))
     conn = db.connect(); c = TestClient(api.app)
-    def add(i, ver, strat="news+price"):
+    def add(i, ver, strat="champion"):
         conn.execute("INSERT INTO ideas(id,symbol,asset_class,direction,score,entry,stop,target,risk_reward,horizon,reasons,news_ids,features,model_version,created_at,expires_at,status,exit_price,closed_at,return_pct,r_multiple,strategy) "
                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (i, "X", "stock", "long", 50, 100, 98, 104, 2, "h", "[]", "[]", "{}", ver, int(time.time()) - 86400, 9999999999, "hit_target", 100, int(time.time()), 1.0, 1.0, strat))
     cur = config.DEFAULT_SETUP.model_version
-    add("a", cur); add("b", cur); add("c", "rules-v1.2-old"); conn.commit()
-    p = c.get("/api/analytics").json()["paperProgress"]["news+price"]
-    assert p["paperTrades"] == 2 and p["modelVersion"] == cur and p["target"] == 200 and "200 trades AND 8 weeks" in p["status"]
-    add("d", cur + "-spike", "spike"); conn.commit()
+    add("a", cur); add("b", cur); add("c", "rules-v1.2-old"); add("e", "rules-v1.3.w2"); conn.execute("UPDATE ideas SET filled_at=created_at+1"); conn.commit()
+    p = c.get("/api/analytics").json()["paperProgress"]["champion"]
+    # the system record counts every rules-v1.3 family champion (promotions are pre-registered); pre-freeze versions never count
+    assert p["paperTrades"] == 3 and p["modelVersion"] == cur and p["target"] == 200 and p["status"].startswith("collecting: 3/200 trades")
+    add("d", cur + "-spike", "spike"); conn.execute("UPDATE ideas SET filled_at=created_at+1"); conn.commit()
     assert c.get("/api/analytics").json()["paperProgress"]["spike"]["paperTrades"] == 1
 
 def test_rules_v13_are_frozen():
@@ -379,14 +380,16 @@ def test_spike_run_can_be_saved_and_shows_verdict(tmp_path, monkeypatch):
 def test_old_database_gets_the_strategy_column(tmp_path):
     import sqlite3
     p = str(tmp_path / 'old.db'); c = sqlite3.connect(p)
-    c.executescript(db.SCHEMA.replace("strategy TEXT DEFAULT 'news+price', ", '')); c.execute("INSERT INTO ideas(id,symbol,status) VALUES('a','X','open')"); c.commit(); c.close()
-    assert db.connect(p).execute('SELECT strategy FROM ideas').fetchone()[0] == 'news+price'
+    c.executescript(db.SCHEMA.replace("strategy TEXT DEFAULT 'champion', ", '')); c.execute("INSERT INTO ideas(id,symbol,status) VALUES('a','X','open')"); c.commit(); c.close()
+    assert db.connect(p).execute('SELECT strategy FROM ideas').fetchone()[0] == 'champion'
 
 
 def test_retired_ideas_do_not_enter_the_track_record(tmp_path):
     from tradebot import paper
     conn = db.connect(str(tmp_path / "r.db"))
-    conn.execute("INSERT INTO ideas(id,symbol,direction,status,created_at,closed_at) VALUES('a','X','long','retired (old rules)',1,2)")
+    conn.execute("INSERT INTO ideas(id,symbol,direction,status,created_at,closed_at,strategy) VALUES('a','X','long','retired (old rules)',1,2,'news+price')")
     conn.execute("INSERT INTO ideas(id,symbol,direction,status,created_at,closed_at,return_pct,r_multiple) VALUES('b','X','long','hit_target',1,2,1.0,2.0)")
+    conn.commit(); conn = db.connect(str(tmp_path / "r.db"))                  # reopening renames the old strategy
+    assert conn.execute("SELECT strategy FROM ideas WHERE id='a'").fetchone()[0] == "champion"
     t = paper.track_record(conn)
     assert t["paperTrades"] == 1 and t["avgR"] == 2.0

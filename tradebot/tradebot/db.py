@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS ideas(
   entry REAL, stop REAL, target REAL, risk_reward REAL, horizon TEXT,
   reasons TEXT, news_ids TEXT, features TEXT, model_version TEXT,
   created_at INTEGER, expires_at INTEGER, filled_at INTEGER,
-  strategy TEXT DEFAULT 'news+price', signal TEXT, hypothesis TEXT, evidence_for TEXT, evidence_against TEXT, data_as_of INTEGER, validation TEXT, risk TEXT,
+  strategy TEXT DEFAULT 'champion', signal TEXT, hypothesis TEXT, evidence_for TEXT, evidence_against TEXT, data_as_of INTEGER, validation TEXT, risk TEXT,
   status TEXT DEFAULT 'open', exit_price REAL, closed_at INTEGER, return_pct REAL, r_multiple REAL);
 CREATE INDEX IF NOT EXISTS ideas_open ON ideas(status, symbol, direction);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS source_health(
 CREATE TABLE IF NOT EXISTS backtest_runs(
   run_id TEXT PRIMARY KEY, model_version TEXT, params TEXT, period_start INTEGER, period_end INTEGER,
   metrics TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS challenger_runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, cutoff INTEGER UNIQUE, data_hash TEXT, params TEXT, metrics TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS promotions(
+  cutoff INTEGER PRIMARY KEY, run_id INTEGER, promoted INTEGER, decision TEXT, created_at INTEGER);
 """
 
 def connect(path=None):
@@ -39,9 +43,11 @@ def connect(path=None):
     conn.executescript(SCHEMA)
     if "strategy" not in {r[1] for r in conn.execute("PRAGMA table_info(ideas)")}:       # databases made before v1.3
         try:
-            conn.execute("ALTER TABLE ideas ADD COLUMN strategy TEXT DEFAULT 'news+price'"); conn.commit()
+            conn.execute("ALTER TABLE ideas ADD COLUMN strategy TEXT DEFAULT 'champion'"); conn.commit()
         except sqlite3.OperationalError:
             pass                                                                      # another connection added it first
+    if conn.execute("SELECT 1 FROM ideas WHERE strategy='news+price' LIMIT 1").fetchone():   # legacy name of the live strategy; only write when needed
+        conn.execute("UPDATE ideas SET strategy='champion' WHERE strategy='news+price'"); conn.commit()
     return conn
 
 def retag_news_symbols(conn):

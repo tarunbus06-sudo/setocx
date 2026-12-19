@@ -124,7 +124,7 @@ def apply_to_feed(feed, c=None):
 
 def scorecard(c):
     groups = {"confirmed": [], "downgraded": [], "rejected": [], "unreviewed": []}
-    rows = c.execute("SELECT id, filled_at, closed_at, r_multiple FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL AND strategy='news+price' AND signal IN ('buy','sell')").fetchall()
+    rows = c.execute("SELECT id, filled_at, closed_at, r_multiple FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL AND strategy='champion' AND signal IN ('buy','sell')").fetchall()
     for r in rows:
         cut = r["filled_at"] or r["closed_at"]
         a = c.execute("SELECT result FROM ai_analysis WHERE idea_id=? AND model LIKE 'claude:%' AND created_at<=? ORDER BY created_at DESC LIMIT 1", (r["id"], cut)).fetchone()
@@ -135,3 +135,17 @@ def scorecard(c):
         out.append({"group": k, "trades": len(v), "hitRate": round(sum(1 for x in v if x > 0) / len(v), 3) if v else None, "avgR": round(sum(v) / len(v), 3) if v else None})
     return {"groups": out, "note": "Forward paper results only. Reviews made after an idea filled are counted as unreviewed. Small samples mean nothing: wait for 30+ trades per group.",
             "minTrades": 30}
+
+
+def opus_confirmed_ids(c):
+    """The Opus-confirmed subset for the stop rule: champion ideas that FILLED and whose latest Opus review made BEFORE the fill was 'confirm'
+    (and not pointing the opposite way: the feed treats that as a downgrade). Reviews made after the fill never count. Registered with the engine
+    (learn.set_opus_provider) so the engine can report the subset beside the system record."""
+    out = set()
+    for r in c.execute("SELECT id, direction, filled_at FROM ideas WHERE strategy='champion' AND filled_at IS NOT NULL").fetchall():
+        a = c.execute("SELECT result FROM ai_analysis WHERE idea_id=? AND model LIKE 'claude:%' AND created_at<=? ORDER BY created_at DESC LIMIT 1", (r["id"], r["filled_at"])).fetchone()
+        if not a: continue
+        x = json.loads(a["result"])
+        if x.get("verdict") == "confirm" and x.get("direction_view") in (None, "none", r["direction"]):
+            out.add(r["id"])
+    return out

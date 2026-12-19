@@ -140,12 +140,16 @@ def evaluate(symbol, f, nstat, now, w=None, use_news=True, setup=None, allow_wat
         "created_at": int(now), "expires_at": int(now + setup.ttl_h[cls] * 3600),
     }
 
-def score_symbol(symbol, candles, news_rows, now, setup=None, allow_watch=False, earnings=None):
-    return evaluate(symbol, features.compute(candles, setup), news_stat(news_rows, now), now, setup=setup, allow_watch=allow_watch, earnings=earnings)
+def score_symbol(symbol, candles, news_rows, now, setup=None, allow_watch=False, earnings=None, w=None):
+    return evaluate(symbol, features.compute(candles, setup), news_stat(news_rows, now), now, w=w, setup=setup, allow_watch=allow_watch, earnings=earnings)
 
-def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10):
-    """Returns (buy/sell ideas, watch ideas). Watch = exactly one gate failed."""
+def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, news_w=None):
+    """Returns (buy/sell ideas, watch ideas). Watch = exactly one gate failed.
+    news_w / min_score / setup.stop_mult are the three learnable parameters (champion vs challenger)."""
     setup = setup or config.DEFAULT_SETUP
+    w = None
+    if news_w is not None:
+        w = dict(W); w["news"] = news_w
     asof = int(asof or time.time())
     bar = setup.bar_seconds
     ideas, watch = [], []
@@ -165,7 +169,7 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10):
         if cls == "stock":
             from .ingest import earnings_in_window
             e = earnings_in_window(conn, s, asof, asof + setup.ttl_h[cls] * 3600)
-        idea = score_symbol(s, candles, news, asof, setup, allow_watch=True, earnings=e)
+        idea = score_symbol(s, candles, news, asof, setup, allow_watch=True, earnings=e, w=w)
         if idea and idea["score"] >= min_score:
             (watch if idea["signal"] == "watch" else ideas).append(idea)
     ideas.sort(key=lambda i: i["score"], reverse=True); watch.sort(key=lambda i: i["score"], reverse=True)
@@ -174,15 +178,17 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10):
 def rank(conn, top=5, min_score=20.0, asof=None, setup=None):
     return rank_all(conn, top, min_score, asof, setup)[0]
 
-def save(conn, ideas):
-    """Skip an idea if one is already open for the same symbol and direction."""
+def save(conn, ideas, strategy=None):
+    """Skip an idea if one is already open for the same strategy + model version + symbol + direction.
+    `strategy` overrides the idea's own tag (champion | challenger | spike | all_candidates)."""
     saved = []
     for i in ideas:
         if i.get("signal") == "watch":
             continue
-        strat = i.get("strategy", "news+price")
-        if conn.execute("SELECT 1 FROM ideas WHERE status='open' AND symbol=? AND direction=? AND strategy=?", (i["symbol"], i["direction"], strat)).fetchone():
-            continue                                                  # one open idea per strategy+symbol+direction; strategies are tracked separately
+        strat = strategy or i.get("strategy", config.STRAT_CHAMPION)
+        if conn.execute("SELECT 1 FROM ideas WHERE status='open' AND symbol=? AND direction=? AND strategy=? AND model_version=?",
+                        (i["symbol"], i["direction"], strat, i["model_version"])).fetchone():
+            continue                                                  # strategies and model versions are tracked separately
         iid = uuid.uuid4().hex[:12]
         conn.execute("INSERT INTO ideas(id,symbol,asset_class,direction,score,entry,stop,target,risk_reward,horizon,reasons,news_ids,features,model_version,created_at,expires_at,"
                      "signal,hypothesis,evidence_for,evidence_against,data_as_of,validation,risk,strategy) "

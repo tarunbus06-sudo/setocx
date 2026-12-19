@@ -1,28 +1,59 @@
 # SETOCX
 
-A local research dashboard that ranks trading ideas for US stocks and crypto, and tracks them on paper.
+A free dashboard for Windows that ranks research ideas for US stocks and crypto, and tracks them on paper.
 
-**Paper-only, not financial advice.** SETOCX has no broker connection and no order code, so it cannot place trades. Its rules are unvalidated: the backtests so far found no edge after costs. Treat every idea as research.
+> **Paper-only, not financial advice.** SETOCX has no broker connection and cannot place trades. Its backtests so far found no edge after costs, so treat every idea as research.
 
-## Folders
-- `tradebot/`: the rules engine, backtests and paper tracking (Python). Start with `tradebot/README.md`.
-- `desktop/`: the Windows app that serves the dashboard at http://127.0.0.1:8765. See `desktop/README.md`.
-- `setocx/`: the dashboard pages (plain HTML, CSS and JavaScript).
-- `tools/`: scripts for long downloads and one-time studies.
+![The SETOCX overview page](docs/overview.png)
 
-## Run it on Windows
-1. Install Python 3.11 or newer.
-2. Double-click `desktop/start-setocx.bat`. The first start installs what it needs.
-3. Paste your own free market-data key in Settings.
+## Install it (about 10 minutes)
 
-## Keys and data
-Keys are entered in Settings and kept in Windows Credential Manager. Never put them in a file here. Databases, logs and reports live in `%APPDATA%\SETOCX`, outside this folder, and `.gitignore` blocks them as well.
+You need a Windows 10 or 11 PC, an internet connection and about 2 GB of free space.
 
-## Tests
-```
-cd tradebot && python -m pytest -q
-cd desktop && PYTHONPATH=.:../tradebot python -m pytest -q tests     # use ; instead of : on Windows
-```
+1. **Download.** At the top of this page, press the green **Code** button, then **Download ZIP**.
+2. **Unpack.** Open your Downloads folder, right-click the ZIP file and choose **Extract All**. Move the new folder somewhere it can stay, such as Documents.
+3. **Set up.** Open the folder until you see `setup.bat`, then double-click it. If Windows shows a blue "Windows protected your PC" box, press **More info**, then **Run anyway**. Windows shows this for downloaded files it does not recognise.
+4. **Wait.** A black window installs everything. If Python is missing, it installs that too. This can take several minutes.
+5. **Open it.** SETOCX opens in its own window. Next time, use the **SETOCX** shortcut on your desktop.
 
-## Third-party files
-`setocx/vendor/` holds Inter and TradingView Lightweight Charts, each with its own licence file.
+Keep the folder where it is, because the shortcut points to it. To stop SETOCX, close the small black window called SETOCX in the taskbar.
+
+## Add your own free keys
+
+SETOCX already works without keys, using public prices and news. The first time it opens, it shows you where to add your own keys:
+
+![The first-time screen](docs/first-run.png)
+
+| Key | Needed? | What it adds | Where to get it |
+|---|---|---|---|
+| Alpaca | Recommended | Better stock prices and more news | [Sign up](https://app.alpaca.markets/signup), choose the **Paper** account, then create API keys |
+| NVIDIA | Optional | Short news summaries | [Create a key](https://build.nvidia.com/settings/api-keys), then choose a model in Settings |
+| Finnhub | Optional | Backup news and earnings dates | [Sign up](https://finnhub.io/register) |
+
+Paste each key in **Settings**, press **Save**, then **Test connection**. Keys are kept in Windows Credential Manager on your own PC. Never share them or put them in a file.
+
+**Claude Opus reviews are optional.** They need [Claude Code](https://claude.com/claude-code) installed and signed in with your own Claude plan, and they use that plan's limits. You can turn them off in Settings.
+
+## If something goes wrong
+
+- **"Some files are missing":** you opened `setup.bat` inside the ZIP. Do step 2 first.
+- **The install stopped:** check your internet and run `setup.bat` again. It continues where it stopped.
+- **Python could not be installed:** install Python 3.12 from [python.org](https://www.python.org/downloads/), then run `setup.bat` again.
+- **The shortcut stopped working:** the folder was moved. Run `setup.bat` again from its new place.
+
+## Remove it
+
+Delete the folder and the desktop shortcut. To remove its data too, delete the `SETOCX` folders in `%APPDATA%` and `%LOCALAPPDATA%`. Remove your keys first with the **Remove** buttons in Settings.
+
+## Licence
+
+Copyright (c) 2026 the repository owner. All rights reserved. You may download and run SETOCX for personal, non-commercial use. You may not modify, redistribute or sell it without written permission. See [LICENSE](LICENSE). To share it, send people the link to this page.
+
+`setocx/vendor/` holds Inter and TradingView Lightweight Charts, which keep their own licences.
+
+## Technical notes
+
+- `tradebot/`: rules engine, backtests, paper tracking and the weekly learning job. See [its README](tradebot/README.md).
+- `desktop/`: the local app on http://127.0.0.1:8765. See [its README](desktop/README.md).
+- `setocx/`: the dashboard pages. `tools/`: scripts for long studies.
+- Tests: run `python -m pytest -q` in `tradebot`, and `python -m pytest -q tests` in `desktop` with `PYTHONPATH=.;../tradebot`.

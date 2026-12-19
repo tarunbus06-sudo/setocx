@@ -35,12 +35,13 @@ def already_running():
 
 def refresh_loop():
     """Pulls fresh prices and news every few minutes, then lets NVIDIA write news notes and Opus review new gated ideas (spaced by the Settings interval and a daily cap)."""
-    from tradebot import config, db, ingest, paper, ranker
+    from tradebot import config, db, ingest, learn
     from . import keystore
     while True:
         try:
-            conn = db.connect(); ingest.run_ingest(conn); paper.settle(conn)
-            ideas, watch = ranker.rank_all(conn); ranker.save(conn, ideas); ranker.save(conn, ranker.rank_spike(conn)); ranker.save_watch(conn, watch)
+            conn = db.connect(); ingest.run_ingest(conn)
+            learn.run_cycle(conn, weekly=False)              # settle, then champion, spike and shadow ideas
+            learn.weekly_job_background(config.DB_PATH)      # Sunday learning job and catch-up, in its own thread
             from . import nim, review, store
             try: nim.summarise_news(store.conn())            # basic helper: news notes (optional)
             except Exception as e: db.err(conn, 'nvidia', keystore.redact(str(e))[:150]); conn.commit()

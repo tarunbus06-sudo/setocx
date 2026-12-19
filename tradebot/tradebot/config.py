@@ -128,3 +128,8 @@ FORWARD_TARGET_TRADES = 200
 FORWARD_MIN_WEEKS = 8
 def banner():
     return RESEARCH_BANNER if VALIDATION == "unvalidated" else None
+
+# ---- champion / challenger learning loop (pre-registration: trade-bot/CHAMPION_CHALLENGER.md) ----
+STRAT_CHAMPION, STRAT_CHALLENGER, STRAT_SPIKE, STRAT_ALL = "champion", "challenger", "spike", "all_candidates"
+CHAMPION_V13 = {"news_w": 0.35, "min_score": 20.0, "stop_mult": 1.0}      # frozen rules-v1.3 = the starting champion
+CHAMPION_BASE_VERSION = "rules-v1.3"

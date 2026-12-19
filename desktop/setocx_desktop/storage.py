@@ -74,7 +74,7 @@ def finished_files(now=None):
 
 def usage(c):
     d = paths.data_dir(); b = backup_dir(); mb = lambda n: round(n / 1048576, 1)
-    parts = {"app": size(d / MAIN), "history": size(d / HISTORY), "temporary": size(d / TEMP), "reports": size(d / "reports"), "backups": size(b)}
+    parts = {"app": size(d / MAIN), "history": size(d / HISTORY), "temporary": size(d / TEMP), "reports": size(d / "reports"), "backups": size(b) + size(d / "snapshots")}
     return {"parts": {k: mb(v) for k, v in parts.items()}, "totalMB": mb(sum(parts.values())), "freeGB": round(shutil.disk_usage(d).free / 1073741824, 1),
             "busy": busy(), "settings": settings(c), "lastClean": store.get_setting(c, "storage_last_clean", None)}
 

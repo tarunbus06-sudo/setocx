@@ -69,9 +69,10 @@ def settle(conn, now=None):
     return n
 
 def track_record(conn):
-    rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL ORDER BY closed_at DESC").fetchall()      # retired ideas have no result
+    """Shown ideas only (strategy 'champion'). Shadows and the all-candidates record are measurement and live in their own scorecards."""
+    rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL ORDER BY closed_at DESC").fetchall()      # retired ideas have no result
     n = len(rows)
-    first = conn.execute("SELECT MIN(created_at) FROM ideas").fetchone()[0]
+    first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy='champion'").fetchone()[0]
     wins = sum(1 for r in rows if r["return_pct"] > 0)
     rs = [r["r_multiple"] for r in rows if r["r_multiple"] is not None]
     return {

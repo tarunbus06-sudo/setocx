@@ -84,8 +84,8 @@ def make_ideas(monkeypatch, tmp_path):
     from tradebot import config, db, ranker
     from test_core import mk, up, news, NOW
     conn = db.connect()
-    for s in ("AMZN", "NVDA"): mk(conn, s, up())
-    news(conn, "AMZN", 0.8); news(conn, "NVDA", 0.7, n=2, i0=50)
+    for s in ("AAPL", "NVDA"): mk(conn, s, up())                         # SPY/QQQ are benchmarks: the engine never gives them ideas
+    news(conn, "AAPL", 0.8); news(conn, "NVDA", 0.7, n=2, i0=50)
     ideas, watch = ranker.rank_all(conn, min_score=0, asof=NOW)
     ranker.save(conn, ideas); ranker.save_watch(conn, watch)
     conn.execute("UPDATE ideas SET expires_at=?", (time.time() + 86400,)); conn.commit()
@@ -313,13 +313,36 @@ def test_stale_verdict_rereviewed_once(env, monkeypatch):
 def test_scorecard_groups_by_verdict_before_fill(env, monkeypatch):
     c, _, tmp = env
     from setocx_desktop import review, store
-    make_ideas(monkeypatch, tmp); st = store.conn(); st.execute("INSERT INTO ideas SELECT 'third'||id, symbol, asset_class, direction, score, entry, stop, target, risk_reward, horizon, reasons, news_ids, features, model_version, created_at, expires_at, filled_at, strategy, signal, hypothesis, evidence_for, evidence_against, data_as_of, validation, risk, status, exit_price, closed_at, return_pct, r_multiple FROM ideas LIMIT 1"); st.commit(); ids = [r["id"] for r in st.execute("SELECT id FROM ideas")]; assert len(ids) >= 3
+    make_ideas(monkeypatch, tmp); st = store.conn(); first = dict(st.execute("SELECT * FROM ideas LIMIT 1").fetchone()); first["id"] = "third" + first["id"]; st.execute(f"INSERT INTO ideas({','.join(first)}) VALUES({','.join('?' * len(first))})", list(first.values())); st.commit(); ids = [r["id"] for r in st.execute("SELECT id FROM ideas")]; assert len(ids) >= 3
     now = int(time.time())
     for n, i in enumerate(ids[:3]): st.execute("UPDATE ideas SET status='closed', filled_at=?, closed_at=?, r_multiple=? WHERE id=?", (now, now + 10, [2.0, -1.0, 1.0][n], i))
     _opus_row(st, ids[0], "confirm", t=now - 100); _opus_row(st, ids[1], "reject", t=now - 100); _opus_row(st, ids[2], "confirm", t=now + 5)   # last one reviewed AFTER fill
     g = {x["group"]: x for x in c.get("/api/opus/scorecard").json()["groups"]}
     assert g["confirmed"]["trades"] == 1 and g["confirmed"]["avgR"] == 2.0 and g["rejected"]["trades"] == 1 and g["unreviewed"]["trades"] == 1
     assert "Forward paper" in c.get("/api/opus/scorecard").json()["note"]
+
+def test_opus_confirmed_subset_joins_verdicts_to_champion_trades_for_the_stop_rule(env, monkeypatch):
+    c, _, tmp = env
+    from setocx_desktop import store
+    make_ideas(monkeypatch, tmp); st = store.conn()
+    base = dict(st.execute("SELECT * FROM ideas LIMIT 1").fetchone())
+    for k in range(5):
+        row = dict(base, id=f"op{k}", strategy="champion"); st.execute(f"INSERT OR REPLACE INTO ideas({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+    st.execute("DELETE FROM ideas WHERE id NOT LIKE 'op%'")
+    now = int(time.time()); other = "short" if base["direction"] == "long" else "long"
+    for k, r in enumerate([2.0, 1.0, -1.0, 3.0, 4.0]):
+        st.execute("UPDATE ideas SET status='hit_target', filled_at=?, closed_at=?, r_multiple=?, return_pct=?, model_version='rules-v1.3-1h-datr' WHERE id=?", (now, now + 10, r, r, f"op{k}"))
+    _opus_row(st, "op0", "confirm", t=now - 100)                         # counts
+    _opus_row(st, "op1", "confirm", t=now + 5)                           # reviewed AFTER the fill: never counts
+    _opus_row(st, "op2", "reject", t=now - 100)                          # rejected
+    _opus_row(st, "op3", "confirm", direction=other, t=now - 100)        # confirm but the opposite direction = a downgrade in the feed
+    # op4: never reviewed
+    a = c.get("/api/analytics").json()
+    o = a["systemRecord"]["opusConfirmedSubset"]
+    assert a["systemRecord"]["metrics"]["trades"] == 5 and o["trades"] == 1 and o["avgR"] == 2.0 and o["hitRate"] == 1.0
+    assert a["paperProgress"]["opusConfirmed"]["paperTrades"] == 1 and a["paperProgress"]["champion"]["opusConfirmed"]["trades"] == 1
+    _opus_row(st, "op0", "downgrade", t=now - 50)                        # a later pre-fill review replaces the earlier one
+    assert c.get("/api/analytics").json()["systemRecord"]["opusConfirmedSubset"]["trades"] == 0
 
 def test_nim_news_summaries_basic_only(env, monkeypatch):
     c, _, tmp = env

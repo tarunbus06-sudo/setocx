@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from . import config, db, ranker, paper, ingest, market, news_tags
+from . import config, db, ranker, paper, ingest, market, news_tags, learn
 
 app = FastAPI(title="setocx")
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?", allow_methods=["GET", "POST"], allow_headers=["*"])
@@ -48,7 +48,7 @@ def idea_from_row(conn, r):
          "hypothesis": r["hypothesis"], "reasons": json.loads(r["reasons"]), "newsIds": json.loads(r["news_ids"]),
          "evidenceFor": json.loads(r["evidence_for"] or "[]"), "evidenceAgainst": json.loads(r["evidence_against"] or "[]"),
          "dataAsOf": iso(r["data_as_of"]), "validation": r["validation"] or config.VALIDATION, "risk": json.loads(r["risk"] or "{}"),
-         "priceHistory": history(conn, r["symbol"]), "status": r["status"], "modelVersion": r["model_version"], "strategy": r["strategy"] or "news+price"}
+         "priceHistory": history(conn, r["symbol"]), "status": r["status"], "modelVersion": r["model_version"], "strategy": r["strategy"] or "champion"}
     if r["status"] != "open":
         d.update(exitPrice=r["exit_price"], returnPct=r["return_pct"], rMultiple=r["r_multiple"], closedAt=iso(r["closed_at"]))
     return d
@@ -108,7 +108,7 @@ def markets(conn):
 @app.get("/api/feed")
 def feed():
     conn = db.connect(); now = time.time()
-    ideas = [idea_from_row(conn, r) for r in conn.execute("SELECT * FROM ideas WHERE status='open' AND strategy='news+price' AND expires_at>? ORDER BY score DESC LIMIT 5", (now,))]
+    ideas = [idea_from_row(conn, r) for r in conn.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' AND expires_at>? ORDER BY score DESC LIMIT 5", (now,))]
     watch = [idea_from_watch(conn, json.loads(r["payload"])) for r in conn.execute("SELECT payload FROM watchlist ORDER BY created_at DESC LIMIT 10")]
     tr = paper.track_record(conn)
     tr["since"] = iso(tr["since"])
@@ -165,7 +165,7 @@ def daily_closes(conn, sym, days=120):
 @app.get("/api/analytics")
 def analytics():
     conn = db.connect()
-    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL ORDER BY closed_at").fetchall()
+    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL ORDER BY closed_at").fetchall()
     paper_out = None
     if closed:
         cum = peak = 0.0; eq, dd = [], []
@@ -176,10 +176,25 @@ def analytics():
         for x in tr["recent"]: x["closedAt"] = iso(x["closedAt"])
         paper_out = {"trackRecord": tr, "equityR": eq, "drawdownR": dd}
     by_strategy = {}
-    for strat in ("news+price", "spike"):
-        # forward test is FROZEN to the current model version: changing any rule bumps model_version and resets this counter
-        ver = config.DEFAULT_SETUP.model_version + ("-spike" if strat == "spike" else "")
-        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND r_multiple IS NOT NULL ORDER BY closed_at", (strat, ver)).fetchall()
+    block = learn.analytics_block(conn)
+    sysrec = block["systemRecord"]
+    # champion = the SYSTEM record ("whatever the champion was each day"): valid across promotions because the promotion process is pre-registered
+    by_strategy["champion"] = {"modelVersion": block["challenger"]["champion"]["version"], "paperTrades": sysrec["metrics"]["trades"], "target": PAPER_TARGET,
+                               "progressPct": sysrec["progressPct"], "since": sysrec["since"], "weeksElapsed": sysrec["weeksElapsed"], "minWeeks": config.FORWARD_MIN_WEEKS,
+                               "hitRate": sysrec["metrics"]["hitRate"], "avgR": sysrec["metrics"]["avgR"], "pValue": (sysrec["vsRandom"] or {}).get("p_value"),
+                               "pThreshold": sysrec["pThreshold"], "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy='champion'").fetchone()[0],
+                               "status": sysrec["status"]}
+    by_strategy["news+price"] = by_strategy["champion"]               # legacy key for the dashboard
+    o = sysrec["opusConfirmedSubset"]
+    by_strategy["champion"]["opusConfirmed"] = o
+    if o is not None:                                                  # Opus-confirmed subset of the system record (joined in the desktop layer)
+        by_strategy["opusConfirmed"] = {"paperTrades": o["trades"], "target": PAPER_TARGET, "hitRate": o["hitRate"], "avgR": o["avgR"],
+                                        "pValue": (o["vsRandom"] or {}).get("p_value"), "pThreshold": o["pThreshold"], "beatsRandom": o["beatsRandom"],
+                                        "status": f"{o['trades']} trades; small samples mean nothing, wait for 30+"}
+    for strat in ("spike",):
+        # the spike forward test stays frozen to its model version
+        ver = config.DEFAULT_SETUP.model_version + "-spike"
+        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL ORDER BY closed_at", (strat, ver)).fetchall()
         n = len(rows); rs = [r["r_multiple"] for r in rows]
         first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=?", (strat, ver)).fetchone()[0]
         weeks = round((time.time() - first) / (7 * 86400), 1) if first else 0.0
@@ -200,7 +215,8 @@ def analytics():
     runs = [run_json(r) for r in conn.execute("SELECT * FROM backtest_runs WHERE json_extract(params, '$.invalid') IS NULL ORDER BY created_at DESC LIMIT 10")]
     bt_out = next((r for r in runs if not r["exploratory"]), None)       # headline run: latest valid, non-exploratory
     from . import diagnostics
-    return {"banner": config.banner(), "paper": paper_out, "paperProgress": by_strategy, "backtest": bt_out, "backtests": runs, "dataWarnings": diagnostics.coverage_warnings(conn),
+    return {"banner": config.banner(), "paper": paper_out, "paperProgress": by_strategy, "challenger": block["challenger"], "promotions": block["promotions"],
+            "systemRecord": sysrec, "allCandidates": block["allCandidates"], "backtest": bt_out, "backtests": runs, "dataWarnings": diagnostics.coverage_warnings(conn),
             "benchmarks": {"SPY": daily_closes(conn, "SPY"), "BTC": daily_closes(conn, "BTC-USD")}}
 
 # ---------- simulator (virtual money only) ----------
@@ -281,7 +297,7 @@ def refresh(request: Request):
     local_only(request)
     conn = db.connect()
     c, n = ingest.run_ingest(conn)
-    settled = paper.settle(conn)
-    ideas, watch = ranker.rank_all(conn)
-    saved = ranker.save(conn, ideas) + ranker.save(conn, ranker.rank_spike(conn)); ranker.save_watch(conn, watch)
-    return {"candles": c, "news": n, "newIdeas": len(saved), "watch": len(watch), "settled": settled}
+    r = learn.run_cycle(conn, weekly=False)
+    started = learn.weekly_job_background(config.DB_PATH)          # Sunday 00:00 UTC job (and catch-up) runs in a thread: it can take minutes
+    return {"candles": c, "news": n, "newIdeas": r["saved"]["champion"], "saved": r["saved"], "watch": len(conn.execute("SELECT 1 FROM watchlist").fetchall()),
+            "settled": r["settled"], "weeklyJobStarted": started}

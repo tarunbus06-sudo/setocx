@@ -177,15 +177,15 @@ def test_earnings_in_window_flag(app_db, monkeypatch):
 def test_paper_progress_is_reported_per_strategy(app_db):
     c = TestClient(api.app)
     pp = c.get("/api/analytics").json()["paperProgress"]
-    assert set(pp) == {"news+price", "spike"} and pp["news+price"]["target"] == 200 and pp["news+price"]["paperTrades"] == 0
-    assert pp["news+price"]["open"] >= 1 and pp["news+price"]["status"].startswith("collecting") and pp["spike"]["open"] == 0
-    for k, strat in enumerate(("news+price", "spike", "spike")):
+    assert set(pp) == {"champion", "news+price", "spike"} and pp["champion"]["target"] == 200 and pp["champion"]["paperTrades"] == 0
+    assert pp["champion"]["open"] >= 1 and pp["champion"]["status"].startswith("collecting") and pp["spike"]["open"] == 0 and pp["news+price"] == pp["champion"]
+    for k, strat in enumerate(("champion", "spike", "spike")):
         ver = config.DEFAULT_SETUP.model_version + ("-spike" if strat == "spike" else "")
         app_db.execute("INSERT INTO ideas(id,symbol,asset_class,direction,score,entry,stop,target,risk_reward,horizon,reasons,news_ids,features,model_version,created_at,expires_at,status,exit_price,closed_at,return_pct,r_multiple,strategy) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (f"s{k}", "X", "stock", "long", 50, 100, 98, 104, 2, "h", "[]", "[]", "{}", ver, 1000 + k, 9999, "hit_target", 100, 2000 + k, 1.0, 1.0, strat))
-    app_db.commit()
+    app_db.execute("UPDATE ideas SET filled_at=created_at+1 WHERE id IN ('s0','s1','s2')"); app_db.commit()
     pp = c.get("/api/analytics").json()["paperProgress"]
-    assert pp["news+price"]["paperTrades"] == 1 and pp["spike"]["paperTrades"] == 2 and pp["spike"]["progressPct"] == 1.0
-    # the dashboard feed only shows the news+price strategy; spike ideas are tracked separately
+    assert pp["champion"]["paperTrades"] == 1 and pp["spike"]["paperTrades"] == 2 and pp["spike"]["progressPct"] == 1.0
+    # the dashboard feed only shows the champion strategy; spike ideas are tracked separately
     app_db.execute("UPDATE ideas SET status='open' WHERE id='s1'"); app_db.commit()
     assert all(i["id"] != "s1" for i in c.get("/api/feed").json()["ideas"])

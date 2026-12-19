@@ -8,7 +8,9 @@ from starlette.responses import JSONResponse
 from . import keystore, paths, routes, store
 
 def build_app():
-    from tradebot import api, config
+    from tradebot import api, config, learn
+    from . import review
+    learn.set_opus_provider(review.opus_confirmed_ids)          # Opus-confirmed subset of the stop-rule record is joined here, in the desktop layer
     config.DB_PATH = str(paths.data_dir() / "setocx.db")
     store.conn().close()
     try:

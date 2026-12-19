@@ -1,0 +1,4 @@
+*.bat -text
+*.png binary
+*.ico binary
+*.woff2 binary

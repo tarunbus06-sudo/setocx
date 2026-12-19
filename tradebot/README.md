@@ -43,3 +43,13 @@ Paper P&L is net of costs (5 bps/side stocks, 15 bps/side crypto, +5 bps stop sl
 - Sizing (rules-v1.3): stop 1.0 x daily ATR, target min(2R, 1 x daily ATR x sqrt(horizon days)); actual R:R is stored per idea.
 - Data guards: alpaca-py `limit` is a TOTAL cap, so history is fetched per symbol/chunk with limit=None; crypto symbols are normalised (BTCUSD -> BTC-USD); every fetch ends with a coverage check (0 items in a symbol-month, or under 20/month for liquid names, prints a WARNING and shows in the report header and /api/analytics `dataWarnings`).
 - Invalidate a bad run: `python -m tradebot.diagnostics --db X --invalidate "reason"`; Analytics ignores invalid runs.
+
+## Champion vs challenger (weekly learning loop)
+Spec: `/mnt/project-files/trade-bot/CHAMPION_CHALLENGER.md` (frozen). Code: `tradebot/learn.py`. Paper only.
+- `python -m tradebot.cli learn` runs the weekly job by hand (also runs inside `cli loop`; the HTTP refresh starts it in a background thread). Due cutoffs = every Sunday 00:00 UTC not yet run, oldest first (catch-up).
+- Tables: `challenger_runs` (cutoff, data hash, params, metrics), `promotions` (every a-d number, promoted or not). Champion history and shadows live in `meta`.
+- Ideas carry `strategy` = champion | challenger | spike | all_candidates and a `model_version`. Only `champion` shows on the dashboard and in the track record.
+- `/api/analytics` adds `challenger`, `promotions`, `systemRecord`, `allCandidates`; `paperProgress.champion` is the stop-rule progress (`news+price` kept as an alias).
+- Amendment 1: the walk-forward uses an expanding tune window from the first headline (min 3 months, min 100 trades per pick, test 1 month at a time). `challenger.evidence.label` shows "Challenger: collecting evidence (N/200 OOS trades)".
+- The Opus-confirmed subset is joined in the desktop layer (`review.opus_confirmed_ids`, registered via `learn.set_opus_provider`) and reported in `systemRecord.opusConfirmedSubset` and `paperProgress.opusConfirmed`. The stop rule needs both records to fail.
+- DB snapshots go to `snapshots/` beside the DB (last 8 kept).

@@ -1,21 +1,22 @@
 import argparse, json, time
-from . import config, db, ingest, ranker, paper
+from . import config, db, ingest, ranker, paper, learn
 
 def cycle(conn):
     c, n = ingest.run_ingest(conn)
-    settled = paper.settle(conn)
-    ideas, watch = ranker.rank_all(conn)
-    saved = ranker.save(conn, ideas) + ranker.save(conn, ranker.rank_spike(conn)); ranker.save_watch(conn, watch)
-    print(f"ingested {c} candles, {n} new headlines; settled {settled}; {len(saved)} new ideas")
-    for r in conn.execute("SELECT * FROM ideas WHERE status='open' ORDER BY score DESC"):
+    r = learn.run_cycle(conn)                     # settle, weekly learning job (Sunday 00:00 UTC + catch-up), champion/shadow/all-candidates ideas
+    for e in r["weekly"]:
+        print(f"weekly job: cutoff {learn._iso(e['cutoff'])} status {e['status']} promoted {e['promoted']}")
+    print(f"ingested {c} candles, {n} new headlines; settled {r['settled']}; new ideas {r['saved']}")
+    for r in conn.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' ORDER BY score DESC"):
         print(f"  {r['symbol']:9} {r['direction']:5} score {r['score']:5.1f} entry {r['entry']:.4f} stop {r['stop']:.4f} tgt {r['target']:.4f}")
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["run", "loop", "stats"])
+    p.add_argument("cmd", choices=["run", "loop", "stats", "learn"])
     p.add_argument("--every", type=int, default=config.POLL_SECONDS)
     a = p.parse_args(); conn = db.connect()
     if a.cmd == "run": cycle(conn)
+    elif a.cmd == "learn": print(json.dumps(learn.weekly_job(conn), indent=2, default=str))
     elif a.cmd == "stats": print(json.dumps(paper.track_record(conn), indent=2, default=str))
     else:
         while True:
