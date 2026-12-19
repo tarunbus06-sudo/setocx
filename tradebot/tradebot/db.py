@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS ideas(
   entry REAL, stop REAL, target REAL, risk_reward REAL, horizon TEXT,
   reasons TEXT, news_ids TEXT, features TEXT, model_version TEXT,
   created_at INTEGER, expires_at INTEGER, filled_at INTEGER,
-  strategy TEXT DEFAULT 'champion', signal TEXT, hypothesis TEXT, evidence_for TEXT, evidence_against TEXT, data_as_of INTEGER, validation TEXT, risk TEXT,
+  strategy TEXT DEFAULT 'champion', signal TEXT, hypothesis TEXT, evidence_for TEXT, evidence_against TEXT, data_as_of INTEGER, validation TEXT, risk TEXT, p_take REAL, ml_kept INTEGER,
   status TEXT DEFAULT 'open', exit_price REAL, closed_at INTEGER, return_pct REAL, r_multiple REAL);
 CREATE INDEX IF NOT EXISTS ideas_open ON ideas(status, symbol, direction);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -32,22 +32,54 @@ CREATE TABLE IF NOT EXISTS backtest_runs(
   run_id TEXT PRIMARY KEY, model_version TEXT, params TEXT, period_start INTEGER, period_end INTEGER,
   metrics TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS challenger_runs(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, cutoff INTEGER UNIQUE, data_hash TEXT, params TEXT, metrics TEXT, created_at INTEGER);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, cutoff INTEGER, data_hash TEXT, params TEXT, metrics TEXT, created_at INTEGER,
+  kind TEXT NOT NULL DEFAULT 'param', UNIQUE(cutoff, kind));
 CREATE TABLE IF NOT EXISTS promotions(
-  cutoff INTEGER PRIMARY KEY, run_id INTEGER, promoted INTEGER, decision TEXT, created_at INTEGER);
+  cutoff INTEGER, kind TEXT NOT NULL DEFAULT 'param', run_id INTEGER, promoted INTEGER, decision TEXT, created_at INTEGER, PRIMARY KEY(cutoff, kind));
+CREATE TABLE IF NOT EXISTS ml_models(
+  cutoff INTEGER PRIMARY KEY, version TEXT, features_hash TEXT, data_hash TEXT, threshold REAL, model TEXT, calibrator TEXT, meta TEXT, created_at INTEGER);
 """
+
+def _cols(conn, table):
+    return [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
+
+def _needs_migration(conn):
+    ideas = _cols(conn, "ideas")
+    return any(c not in ideas for c in ("strategy", "p_take", "ml_kept")) or "kind" not in _cols(conn, "challenger_runs") or "kind" not in _cols(conn, "promotions") \
+        or conn.execute("SELECT 1 FROM ideas WHERE strategy='news+price' LIMIT 1").fetchone() is not None
+
+def _migrate(conn):
+    """Idempotent upgrades for databases created by earlier versions. One locked transaction: several connections may open an old database at
+    once, and a crash half way must not lose rows. Nothing is written when there is nothing to upgrade."""
+    if not _needs_migration(conn):
+        return
+    conn.commit(); conn.execute("BEGIN IMMEDIATE")
+    try:
+        for col, typ in (("strategy", "TEXT DEFAULT 'champion'"), ("p_take", "REAL"), ("ml_kept", "INTEGER")):      # no strategy column before v1.3
+            if col not in _cols(conn, "ideas"):
+                conn.execute(f"ALTER TABLE ideas ADD COLUMN {col} {typ}")
+        if "kind" not in _cols(conn, "challenger_runs"):       # (cutoff) was unique; now (cutoff, kind) so two challengers can run each Sunday
+            conn.execute("ALTER TABLE challenger_runs RENAME TO challenger_runs_old")
+            conn.execute("CREATE TABLE challenger_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, cutoff INTEGER, data_hash TEXT, params TEXT, metrics TEXT, created_at INTEGER, "
+                         "kind TEXT NOT NULL DEFAULT 'param', UNIQUE(cutoff, kind))")
+            conn.execute("INSERT INTO challenger_runs(id,cutoff,data_hash,params,metrics,created_at) SELECT id,cutoff,data_hash,params,metrics,created_at FROM challenger_runs_old")
+            conn.execute("DROP TABLE challenger_runs_old")
+        if "kind" not in _cols(conn, "promotions"):
+            conn.execute("ALTER TABLE promotions RENAME TO promotions_old")
+            conn.execute("CREATE TABLE promotions(cutoff INTEGER, kind TEXT NOT NULL DEFAULT 'param', run_id INTEGER, promoted INTEGER, decision TEXT, created_at INTEGER, "
+                         "PRIMARY KEY(cutoff, kind))")
+            conn.execute("INSERT INTO promotions(cutoff,run_id,promoted,decision,created_at) SELECT cutoff,run_id,promoted,decision,created_at FROM promotions_old")
+            conn.execute("DROP TABLE promotions_old")
+        conn.execute("UPDATE ideas SET strategy='champion' WHERE strategy='news+price'")                             # legacy name of the live strategy
+        conn.commit()
+    except BaseException:
+        conn.rollback(); raise
 
 def connect(path=None):
     conn = sqlite3.connect(path or config.DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    if "strategy" not in {r[1] for r in conn.execute("PRAGMA table_info(ideas)")}:       # databases made before v1.3
-        try:
-            conn.execute("ALTER TABLE ideas ADD COLUMN strategy TEXT DEFAULT 'champion'"); conn.commit()
-        except sqlite3.OperationalError:
-            pass                                                                      # another connection added it first
-    if conn.execute("SELECT 1 FROM ideas WHERE strategy='news+price' LIMIT 1").fetchone():   # legacy name of the live strategy; only write when needed
-        conn.execute("UPDATE ideas SET strategy='champion' WHERE strategy='news+price'"); conn.commit()
+    _migrate(conn)
     return conn
 
 def retag_news_symbols(conn):

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
-from . import analysis, deep, keystore, nim, paths, review, store
+from . import analysis, deep, keystore, nim, paths, review, store, versus
 
 router = APIRouter()
 LOCAL = {"127.0.0.1", "::1", "localhost"}
@@ -92,7 +92,7 @@ def test_key(b: KeyBody, request: Request):
 def ai_status():
     c = store.conn()
     return {"label": analysis.LABEL,
-            "nvidia": {"configured": keystore.is_set("nvidia"), "model": nim.get_model(c), "role": "Basic helper: news summaries and tags only"},
+            "nvidia": {"configured": keystore.is_set("nvidia"), "model": nim.get_model(c), "role": "Basic helper: news summaries and tags, plus a recorded second opinion that never changes the list"},
             "claude": {"installed": deep.claude_path() is not None, "available": review.available(), "pending": analysis.pending(c, "claude"),
                        "reviewedToday": review.reviewed_today(c), "role": "Decision-maker: verdicts, direction and evidence review"},
             "opusSettings": review.settings(c), "job": JOB}
@@ -170,6 +170,11 @@ def opus_scorecard():
     """Does Opus help? Forward paper results of every engine buy/sell idea, grouped by the verdict Opus gave BEFORE the idea filled.
     No backtest: a language model has seen historical outcomes, so replaying history would be contaminated."""
     return review.scorecard(store.conn())
+
+@router.get("/api/opus/versus")
+def opus_versus():
+    """Opus vs NVIDIA on the same ideas. NVIDIA's verdicts are recorded only and never change the list."""
+    return versus.scorecard()
 
 # ---------- backtest ----------
 BT = {"state": "idle", "step": "", "error": None, "startedAt": None, "finishedAt": None, "runId": None}

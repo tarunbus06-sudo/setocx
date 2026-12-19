@@ -140,10 +140,10 @@ def evaluate(symbol, f, nstat, now, w=None, use_news=True, setup=None, allow_wat
         "created_at": int(now), "expires_at": int(now + setup.ttl_h[cls] * 3600),
     }
 
-def score_symbol(symbol, candles, news_rows, now, setup=None, allow_watch=False, earnings=None, w=None):
-    return evaluate(symbol, features.compute(candles, setup), news_stat(news_rows, now), now, w=w, setup=setup, allow_watch=allow_watch, earnings=earnings)
+def score_symbol(symbol, candles, news_rows, now, setup=None, allow_watch=False, earnings=None, w=None, use_news=True):
+    return evaluate(symbol, features.compute(candles, setup), news_stat(news_rows, now), now, w=w, use_news=use_news, setup=setup, allow_watch=allow_watch, earnings=earnings)
 
-def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, news_w=None):
+def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, news_w=None, use_news=True):
     """Returns (buy/sell ideas, watch ideas). Watch = exactly one gate failed.
     news_w / min_score / setup.stop_mult are the three learnable parameters (champion vs challenger)."""
     setup = setup or config.DEFAULT_SETUP
@@ -169,7 +169,7 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, n
         if cls == "stock":
             from .ingest import earnings_in_window
             e = earnings_in_window(conn, s, asof, asof + setup.ttl_h[cls] * 3600)
-        idea = score_symbol(s, candles, news, asof, setup, allow_watch=True, earnings=e, w=w)
+        idea = score_symbol(s, candles, news, asof, setup, allow_watch=True, earnings=e, w=w, use_news=use_news)
         if idea and idea["score"] >= min_score:
             (watch if idea["signal"] == "watch" else ideas).append(idea)
     ideas.sort(key=lambda i: i["score"], reverse=True); watch.sort(key=lambda i: i["score"], reverse=True)
@@ -191,13 +191,14 @@ def save(conn, ideas, strategy=None):
             continue                                                  # strategies and model versions are tracked separately
         iid = uuid.uuid4().hex[:12]
         conn.execute("INSERT INTO ideas(id,symbol,asset_class,direction,score,entry,stop,target,risk_reward,horizon,reasons,news_ids,features,model_version,created_at,expires_at,"
-                     "signal,hypothesis,evidence_for,evidence_against,data_as_of,validation,risk,strategy) "
-                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     "signal,hypothesis,evidence_for,evidence_against,data_as_of,validation,risk,strategy,p_take,ml_kept) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      (iid, i["symbol"], i["asset_class"], i["direction"], i["score"], i["entry"], i["stop"], i["target"], i["risk_reward"],
                       i["horizon"], json.dumps(i["reasons"]), json.dumps(i["news_ids"]), json.dumps(i["features"]),
                       i["model_version"], i["created_at"], i["expires_at"],
                       "buy" if i["direction"] == "long" else "sell", i["hypothesis"], json.dumps(i["evidence_for"]),
-                      json.dumps(i["evidence_against"]), i["data_as_of"], i["validation"], json.dumps(i["risk"]), strat))
+                      json.dumps(i["evidence_against"]), i["data_as_of"], i["validation"], json.dumps(i["risk"]), strat,
+                      i.get("p_take"), i.get("ml_kept")))
         saved.append(iid)
     conn.commit()
     return saved

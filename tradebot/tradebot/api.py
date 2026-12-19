@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from . import config, db, ranker, paper, ingest, market, news_tags, learn
+from . import config, db, ranker, paper, ingest, market, news_tags, learn, learn_ml
 
 app = FastAPI(title="setocx")
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?", allow_methods=["GET", "POST"], allow_headers=["*"])
@@ -120,7 +120,7 @@ def feed():
     tr["since"] = iso(tr["since"])
     for x in tr["recent"]: x["closedAt"] = iso(x["closedAt"])
     ms = market.us_status(now)
-    return {"generatedAt": iso(now), "disclaimer": config.DISCLAIMER, "banner": config.banner(), "ideas": ideas, "watchlist": watch,
+    return {"generatedAt": iso(now), "disclaimer": config.DISCLAIMER, "banner": config.banner(), "ideas": ideas, "watchlist": watch, "champion": learn.champion_info(conn, now),
             "markets": markets(conn), "marketStatus": {"us": ms["status"], "nextChangeAt": ms["nextChangeAt"], "crypto": "24/7"},
             "news": news_list(conn, limit=50), "trackRecord": tr, "sources": sources(conn, now)}
 
@@ -222,7 +222,8 @@ def analytics():
     bt_out = next((r for r in runs if not r["exploratory"]), None)       # headline run: latest valid, non-exploratory
     from . import diagnostics
     return {"banner": config.banner(), "paper": paper_out, "paperProgress": by_strategy, "challenger": block["challenger"], "promotions": block["promotions"],
-            "systemRecord": sysrec, "allCandidates": block["allCandidates"], "backtest": bt_out, "backtests": runs, "dataWarnings": diagnostics.coverage_warnings(conn),
+            "systemRecord": sysrec, "allCandidates": block["allCandidates"], "championInfo": block["championInfo"],
+            "challengerMl": learn_ml.analytics_block(conn), "backtest": bt_out, "backtests": runs, "dataWarnings": diagnostics.coverage_warnings(conn),
             "benchmarks": {"SPY": daily_closes(conn, "SPY"), "BTC": daily_closes(conn, "BTC-USD")}}
 
 # ---------- simulator (virtual money only) ----------

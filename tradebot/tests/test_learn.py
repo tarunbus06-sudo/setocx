@@ -75,12 +75,12 @@ def test_search_space_is_the_frozen_pre_registered_grid():
     g = learn.grid()
     assert len(g) == 18 and {p["news_w"] for p in g} == {0.2, 0.35, 0.5} and {p["min_score"] for p in g} == {20.0, 35.0, 50.0} and {p["stop_mult"] for p in g} == {1.0, 1.25}
     assert (learn.WINDOW_MONTHS, learn.MIN_TUNE_MONTHS, learn.MIN_TUNE_TRADES) == (24, 3, 100)
-    assert learn.RULES == {"min_oos_trades": 200, "min_diff_r": 0.05, "max_p": 0.05, "min_shadow_trades": 30}
+    assert learn.RULES == {"min_oos_trades": 200, "min_diff_r": 0.05, "max_p": 0.05, "max_p_a": 0.025, "min_shadow_trades": 30}
     assert config.CHAMPION_V13 in g                                        # the live champion is inside the grid
 
 
 # ---------- rules a-d, edge cases ----------
-BASE_EV = dict(oos_trades=200, oos_diff=0.05, p_paired=0.049, avg_r_challenger=0.1, random_avg_r=0.0, p_random=0.049,
+BASE_EV = dict(oos_trades=200, oos_diff=0.05, p_paired=0.0249, avg_r_challenger=0.1, random_avg_r=0.0, p_random=0.049,
                shadow_trades=30, shadow_avg_r_challenger=0.1, shadow_avg_r_champion=0.1, differs=True)
 
 def test_rules_pass_exactly_at_the_thresholds():
@@ -88,7 +88,7 @@ def test_rules_pass_exactly_at_the_thresholds():
     assert ok and all(v["pass"] for v in checks.values())
 
 @pytest.mark.parametrize("change,rule", [
-    ({"oos_trades": 199}, "a"), ({"oos_diff": 0.049}, "a"), ({"p_paired": 0.05}, "a"), ({"p_paired": None}, "a"), ({"oos_diff": None}, "a"),
+    ({"oos_trades": 199}, "a"), ({"oos_diff": 0.049}, "a"), ({"p_paired": 0.025}, "a"), ({"p_paired": None}, "a"), ({"oos_diff": None}, "a"),
     ({"p_random": 0.05}, "b"), ({"avg_r_challenger": 0.0}, "b"), ({"random_avg_r": None}, "b"),
     ({"shadow_trades": 29}, "c"), ({"shadow_avg_r_challenger": 0.09}, "c"), ({"shadow_avg_r_champion": None}, "c"),
     ({"differs": False}, "d")])
@@ -249,7 +249,8 @@ def test_run_strategies_tags_champion_all_candidates_and_shadow_separately():
     if n["challenger"]:
         assert (config.STRAT_CHALLENGER, learn.shadow_version({"news_w": 0.5, "min_score": 20.0, "stop_mult": 1.25})) in by
     assert not any(s == config.STRAT_CHAMPION and "-ch-" in v for (s, v) in by)               # shadows never carry the champion tag
-    assert learn.run_strategies(conn, asof) == {"champion": 0, "all_candidates": 0, "challenger": 0, "spike": 0}   # deduped per strategy + version
+    again = learn.run_strategies(conn, asof); again.pop("ml")
+    assert again == {"champion": 0, "all_candidates": 0, "challenger": 0, "spike": 0}   # deduped per strategy + version
 
 
 def test_all_candidates_never_reach_the_dashboard_feed_or_the_track_record(tmp_path, monkeypatch):

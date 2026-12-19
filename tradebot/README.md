@@ -53,3 +53,11 @@ Spec: `/mnt/project-files/trade-bot/CHAMPION_CHALLENGER.md` (frozen). Code: `tra
 - Amendment 1: the walk-forward uses an expanding tune window from the first headline (min 3 months, min 100 trades per pick, test 1 month at a time). `challenger.evidence.label` shows "Challenger: collecting evidence (N/200 OOS trades)".
 - The Opus-confirmed subset is joined in the desktop layer (`review.opus_confirmed_ids`, registered via `learn.set_opus_provider`) and reported in `systemRecord.opusConfirmedSubset` and `paperProgress.opusConfirmed`. The stop rule needs both records to fail.
 - DB snapshots go to `snapshots/` beside the DB (last 8 kept).
+
+## ML meta-label challenger (Amendment 2)
+`tradebot/learn_ml.py` + `tradebot/guardrails.py`. One LightGBM filter ("take or skip") over the v1.3 PRICE-ONLY candidate stream, 14 frozen price features (`FEATURES_HASH`), no news features. CPU only (`lightgbm`, `scikit-learn`).
+- Purged + embargoed (7 days) expanding walk-forward from 2020, test 1 month, min 12 months of training data. Calibration (isotonic, Platt below 500 rows) and the threshold {0.50, 0.55, 0.60} use only a held-out block of the training window.
+- Weekly (after the param challenger): `challenger_runs(kind='ml')`, model text in `ml_models`, decision in `promotions(kind='ml')`. Rules a' (vs the unfiltered price-only base), b, c, d, e with p < 0.025.
+- Shadow: every price-only candidate is saved as `ml_candidates` (with `p_take` and whether it was kept); kept ones also as `challenger_ml` (paper only). `guardrails.py` (cost gate 0.15R, max 5/day, stop required, kill switch at rolling-20 avgR < -0.5R) overrides any model output.
+- If promoted: champion `rules-v1.4-ml` (price rules + ML filter), live Monday. `/api/feed.champion` and `/api/analytics.championInfo` say so. Kill switch on the ML champion falls back to the last rules champion and logs it. The param challenger is paused while the ML filter is champion.
+- `/api/analytics.challengerMl`: evidence label, OOS kept/base/skipped, calibration (Brier + bins), forward record, skipped trades and what they did, guardrails, kill-switch state.

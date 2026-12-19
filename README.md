@@ -34,6 +34,10 @@ Paste each key in **Settings**, press **Save**, then **Test connection**. Keys a
 
 **Claude Opus reviews are optional.** They need [Claude Code](https://claude.com/claude-code) installed and signed in with your own Claude plan, and they use that plan's limits. You can turn them off in Settings.
 
+## Does it learn?
+
+Every Sunday SETOCX looks for better settings and trains a small machine-learning filter on your own PC. New versions are tested on paper first and only go live if they pass fixed rules. The filter needs at least a year of price history, which is not included in this download, so until then it only says that it needs more data. The first training on real history since 2020 found no edge.
+
 ## If something goes wrong
 
 - **"Some files are missing":** you opened `setup.bat` inside the ZIP. Do step 2 first.

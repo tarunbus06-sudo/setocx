@@ -22,7 +22,8 @@ NEWS_W = [0.2, 0.35, 0.5]
 MIN_SCORES = [20.0, 35.0, 50.0]
 STOPS = [1.0, 1.25]
 WINDOW_MONTHS, MIN_TUNE_MONTHS, MIN_TUNE_TRADES = 24, 3, 100     # cap on history used, min expanding tune window, min trades to pick a grid point
-RULES = {"min_oos_trades": 200, "min_diff_r": 0.05, "max_p": 0.05, "min_shadow_trades": 30}
+RULES = {"min_oos_trades": 200, "min_diff_r": 0.05, "max_p": 0.05, "max_p_a": 0.025, "min_shadow_trades": 30}   # Amendment 2: rule (a) p < 0.025 (Bonferroni, two challengers)
+FAMILY = [config.CHAMPION_BASE_VERSION + "%", "rules-v1.4-ml%"]      # every champion version counts toward the system record
 WEEK = 7 * 86400
 ROLLBACK_SHADOW_DAYS = 14
 SNAPSHOTS_KEPT = 8
@@ -83,7 +84,7 @@ def last_sunday(now):
 def due_cutoffs(conn, now):
     """Cutoffs still to run, oldest first. First ever run = the latest Sunday; afterwards every missed Sunday (catch-up if the PC was off)."""
     latest = last_sunday(now)
-    last = conn.execute("SELECT MAX(cutoff) m FROM challenger_runs").fetchone()["m"]
+    last = conn.execute("SELECT MAX(cutoff) m FROM challenger_runs WHERE kind='param'").fetchone()["m"]
     if last is None:
         return [latest]
     return [c for c in range(last + WEEK, latest + 1, WEEK)]
@@ -155,6 +156,8 @@ def retrain(conn, cutoff, champion=None, window_months=WINDOW_MONTHS, min_tune_m
     """Re-learn the challenger on data < cutoff. Returns a result dict (status 'ok' | 'insufficient_data'); never reads anything >= cutoff."""
     champion = champion or champion_at(conn, cutoff)
     cparams = champion["params"]; ckey = pkey(cparams)
+    if champion.get("kind") == "ml":                            # the param grid is defined on the news+price stream; it is paused while the ML filter is champion
+        return {"status": "paused", "cutoff": cutoff, "params": None, "data_hash": None, "data_asof": {}, "oos": {"challenger": {"trades": 0}, "champion": {"trades": 0}}}
     window_days = int(window_months * 30.4375)
     bars, news = load_before(conn, cutoff, window_days)
     dh, asof = data_fingerprint(bars, news)
@@ -203,12 +206,12 @@ def evaluate_rules(ev):
     def num(k): return ev.get(k)
     def ge(x, y): return x is not None and x >= y
     def lt(x, y): return x is not None and x < y
-    a = ge(num("oos_trades"), RULES["min_oos_trades"]) and ge(num("oos_diff"), RULES["min_diff_r"] - 1e-12) and lt(num("p_paired"), RULES["max_p"])
+    a = ge(num("oos_trades"), RULES["min_oos_trades"]) and ge(num("oos_diff"), RULES["min_diff_r"] - 1e-12) and lt(num("p_paired"), RULES["max_p_a"])
     b = lt(num("p_random"), RULES["max_p"]) and num("avg_r_challenger") is not None and num("random_avg_r") is not None and num("avg_r_challenger") > num("random_avg_r")
     c = ge(num("shadow_trades"), RULES["min_shadow_trades"]) and num("shadow_avg_r_challenger") is not None and num("shadow_avg_r_champion") is not None \
         and num("shadow_avg_r_challenger") >= num("shadow_avg_r_champion")
     d = bool(num("differs"))
-    checks = {"a": {"pass": bool(a), "rule": f"OOS trades >= {RULES['min_oos_trades']}, avgR >= champion + {RULES['min_diff_r']}R, paired p < {RULES['max_p']}",
+    checks = {"a": {"pass": bool(a), "rule": f"OOS trades >= {RULES['min_oos_trades']}, avgR >= champion + {RULES['min_diff_r']}R, paired p < {RULES['max_p_a']}",
                     "oosTrades": num("oos_trades"), "diffR": num("oos_diff"), "pPaired": num("p_paired")},
               "b": {"pass": bool(b), "rule": f"beats random baseline, p < {RULES['max_p']}", "avgR": num("avg_r_challenger"),
                     "randomAvgR": num("random_avg_r"), "pRandom": num("p_random")},
@@ -221,7 +224,9 @@ def _closed_rows(conn, strategy, version=None, like=None, since=None, until=None
     q = "SELECT * FROM ideas WHERE strategy=? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL"
     args = [strategy]
     if version: q += " AND model_version=?"; args.append(version)
-    if like: q += " AND model_version LIKE ?"; args.append(like)
+    if like:
+        likes = [like] if isinstance(like, str) else list(like)
+        q += " AND (" + " OR ".join("model_version LIKE ?" for _ in likes) + ")"; args += likes
     if since is not None: q += " AND created_at>=?"; args.append(since)
     if until is not None: q += " AND closed_at<?"; args.append(until)
     return conn.execute(q + " ORDER BY closed_at", args).fetchall()
@@ -233,7 +238,7 @@ def shadow_record(conn, params, until):
     if first is None:
         return {"windowStart": None, "challenger": [], "champion": []}
     return {"windowStart": first, "challenger": _closed_rows(conn, config.STRAT_CHALLENGER, version=ver, until=until),
-            "champion": _closed_rows(conn, config.STRAT_CHAMPION, like=config.CHAMPION_BASE_VERSION + "%", since=first, until=until)}
+            "champion": _closed_rows(conn, config.STRAT_CHAMPION, like=FAMILY, since=first, until=until)}
 
 def _avg(rows):
     return round(float(np.mean([r["r_multiple"] for r in rows])), 4) if rows else None
@@ -244,7 +249,7 @@ def promote(conn, cutoff, run_id, res, now=None):
     champ = champion_at(conn, cutoff)
     ev, reason = {"differs": bool(res.get("differs"))}, None
     if res["status"] != "ok" or not res.get("params"):
-        reason = "no challenger: " + ("insufficient data" if res["status"] != "ok" else "no parameter set reached the minimum trades in the tune window (fell back to the champion)")
+        reason = "paused (ML champion): the param grid is defined on the news+price stream" if res["status"] == "paused" else "no challenger: " + ("insufficient data" if res["status"] != "ok" else "no parameter set reached the minimum trades in the tune window (fell back to the champion)")
         promoted, checks = False, evaluate_rules(ev)[1]
     else:
         o = res["oos"]
@@ -268,7 +273,7 @@ def promote(conn, cutoff, run_id, res, now=None):
         shadows.append({"params": champ["params"], "until": cutoff + 86400 + ROLLBACK_SHADOW_DAYS * 86400, "was": champ["version"]})   # rollback shadow
         _meta_set(conn, "shadows", shadows)
         decision["championAfter"] = {"version": version, "params": res["params"], "liveFrom": cutoff + 86400}
-    conn.execute("INSERT OR REPLACE INTO promotions(cutoff,run_id,promoted,decision,created_at) VALUES(?,?,?,?,?)",
+    conn.execute("INSERT OR REPLACE INTO promotions(cutoff,kind,run_id,promoted,decision,created_at) VALUES(?,'param',?,?,?,?)",
                  (cutoff, run_id, int(promoted), json.dumps(decision), now))
     conn.commit()
     return decision
@@ -290,13 +295,13 @@ def snapshot_db(conn, cutoff, keep=SNAPSHOTS_KEPT):
 
 def run_cutoff(conn, cutoff, now=None, retrain_fn=None, **kw):
     """One weekly cycle for one cutoff. Idempotent: a cutoff that already has a run is skipped (returns None)."""
-    if conn.execute("SELECT 1 FROM challenger_runs WHERE cutoff=?", (cutoff,)).fetchone():
+    if conn.execute("SELECT 1 FROM challenger_runs WHERE cutoff=? AND kind='param'", (cutoff,)).fetchone():
         return None
     now = int(now or time.time())
     snap = snapshot_db(conn, cutoff)
     res = (retrain_fn or retrain)(conn, cutoff, **kw)
     res["snapshot"] = snap
-    cur = conn.execute("INSERT INTO challenger_runs(cutoff,data_hash,params,metrics,created_at) VALUES(?,?,?,?,?)",
+    cur = conn.execute("INSERT INTO challenger_runs(cutoff,kind,data_hash,params,metrics,created_at) VALUES(?,'param',?,?,?,?)",
                        (cutoff, res.get("data_hash"), json.dumps(res.get("params")), json.dumps(res, default=str), now))
     run_id = cur.lastrowid; conn.commit()
     decision = promote(conn, cutoff, run_id, res, now)
@@ -309,12 +314,19 @@ def run_cutoff(conn, cutoff, now=None, retrain_fn=None, **kw):
     conn.commit()
     return {"cutoff": cutoff, "runId": run_id, "status": res["status"], "promoted": decision["promoted"], "decision": decision}
 
-def weekly_job(conn, now=None, **kw):
+def weekly_job(conn, now=None, ml=None, ml_kw=None, **kw):
     """Run every due cutoff (the latest Sunday, plus any missed ones, oldest first). Safe to call on every refresh."""
     now = int(now or time.time()); out = []
     for c in due_cutoffs(conn, now):
         r = run_cutoff(conn, c, now, **kw)
         if r: out.append(r)
+        if (not kw) if ml is None else ml:                           # the ML challenger runs after the param challenger each Sunday; its failure never blocks the loop
+            try:
+                from . import learn_ml
+                m = learn_ml.run_cutoff(conn, c, now, **(ml_kw or {}))
+                if m: out.append(m)
+            except Exception as e:
+                db.err(conn, "learning-ml", e, now)
     if out:
         try:
             compute_baselines(conn, now)
@@ -342,21 +354,59 @@ def weekly_job_background(path=None):
     return True
 
 # ---------------- live strategies (champion, all-candidates, shadows, spike) ----------------
+def revert_if_killed(conn, champ, now):
+    """ML champion kill switch: the rolling-20 average R of the ML champion's closed trades is below -0.5R -> fall back to the last rules champion and log it."""
+    from . import guardrails
+    rs = [r["r_multiple"] for r in conn.execute("SELECT r_multiple FROM ideas WHERE strategy=? AND model_version LIKE ? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL ORDER BY closed_at",
+                                                (config.STRAT_CHAMPION, "rules-v1.4-ml%"))]
+    if not guardrails.kill_switch_tripped(rs):
+        return champ
+    hist = champion_history(conn)
+    prev = next(h for h in reversed(hist) if h.get("kind", "rules") == "rules")
+    hist.append({**prev, "from_ts": now, "reason": "ML kill switch"})
+    _meta_set(conn, "champion_history", hist)
+    ev = (_meta_get(conn, "ml_events") or []) + [{"ts": now, "event": "ML champion kill switch: reverted to " + prev["version"]}]
+    _meta_set(conn, "ml_events", ev[-50:]); conn.commit()
+    return champion_at(conn, now)
+
 def run_strategies(conn, now=None):
     """Generate and save this cycle's ideas. Champion = what the dashboard shows. all_candidates, challenger and rollback shadows are
     measurement only: never shown on the top list. Returns counts."""
+    from . import learn_ml
     now = int(now or time.time())
-    champ = champion_at(conn, now); cp = champ["params"]
-    ideas, watch = ranker.rank_all(conn, top=10 ** 6, min_score=cp["min_score"], asof=now, setup=setup_for(cp, champ["version"]), news_w=cp["news_w"])
-    n = {"champion": len(ranker.save(conn, ideas[:5], strategy=config.STRAT_CHAMPION)),
-         "all_candidates": len(ranker.save(conn, ideas, strategy=config.STRAT_ALL)), "challenger": 0}
-    ranker.save_watch(conn, watch)
+    champ = champion_at(conn, now)
+    if champ.get("kind") == "ml":
+        champ = revert_if_killed(conn, champ, now)
+    if champ.get("kind") == "ml":
+        model = learn_ml.load_model(conn, version=champ["model_version"])
+        model = {**model, "threshold": champ["threshold"]}                       # the champion's threshold is frozen with the model
+        scored, watch = learn_ml.score_candidates(conn, now, model)
+        n = {"champion": 0, "all_candidates": len(ranker.save(conn, [i for i, _ in scored], strategy=config.STRAT_ALL)), "challenger": 0}
+        n["champion"] = learn_ml.shadow_cycle(conn, now, model, config.STRAT_CHAMPION, champ["version"], scored=scored, like="rules-v1.4-ml%")["kept"]
+        ranker.save_watch(conn, watch)
+    else:
+        cp = champ["params"]
+        ideas, watch = ranker.rank_all(conn, top=10 ** 6, min_score=cp["min_score"], asof=now, setup=setup_for(cp, champ["version"]), news_w=cp["news_w"])
+        n = {"champion": len(ranker.save(conn, ideas[:5], strategy=config.STRAT_CHAMPION)),
+             "all_candidates": len(ranker.save(conn, ideas, strategy=config.STRAT_ALL)), "challenger": 0}
+        ranker.save_watch(conn, watch)
     n["spike"] = len(ranker.save(conn, ranker.rank_spike(conn, asof=now), strategy=config.STRAT_SPIKE))
     for sh in active_shadows(conn, now):
         p = sh["params"]
         top, _ = ranker.rank_all(conn, top=5, min_score=p["min_score"], asof=now, setup=setup_for(p, shadow_version(p)), news_w=p["news_w"])
         n["challenger"] += len(ranker.save(conn, top, strategy=config.STRAT_CHALLENGER))
+    try:
+        n["ml"] = learn_ml.run_strategies_ml(conn, now)
+    except Exception as e:                                           # the ML shadow is measurement only; never break the cycle
+        db.err(conn, "learning-ml", e, now); n["ml"] = {"error": str(e)[:100]}
     return n
+
+def champion_info(conn, now=None):
+    """What the dashboard must say about the live champion."""
+    c = champion_at(conn, int(now or time.time()))
+    if c.get("kind") == "ml":
+        return {"version": c["version"], "kind": "ml", "label": "Price rules + ML filter", "description": f"The champion is now the price rules with an ML filter ({c['version']}). News is not used."}
+    return {"version": c["version"], "kind": "rules", "label": "Price + news rules", "description": f"The champion is the price + news rules ({c['version']})."}
 
 def run_cycle(conn, now=None, weekly=True):
     """settle -> weekly learning job (sync) -> strategies. Used by the CLI loop; the HTTP refresh starts the weekly job in the background."""
@@ -395,7 +445,7 @@ def opus_rows(conn):
     if _OPUS_IDS_FN is None:
         return None
     ids = set(_OPUS_IDS_FN(conn))
-    return [r for r in _closed_rows(conn, config.STRAT_CHAMPION, like=config.CHAMPION_BASE_VERSION + "%") if r["id"] in ids]
+    return [r for r in _closed_rows(conn, config.STRAT_CHAMPION, like=FAMILY) if r["id"] in ids]
 
 def compute_baselines(conn, now=None):
     """Random-entry baseline for the forward records (system record, current shadow, champion on the shadow's window). Stored for the API."""
@@ -403,7 +453,7 @@ def compute_baselines(conn, now=None):
     bars, _ = bt.load_db(conn, config.SETUP_1H)
     rows, tsl = bt.bar_rows(bars); rng = np.random.default_rng(now // WEEK)
     out = {"computedAt": now}
-    sets = {"system": _closed_rows(conn, config.STRAT_CHAMPION, like=config.CHAMPION_BASE_VERSION + "%")}
+    sets = {"system": _closed_rows(conn, config.STRAT_CHAMPION, like=FAMILY)}
     orows = opus_rows(conn)
     if orows is not None:
         sets["opus"] = orows
@@ -420,8 +470,8 @@ def compute_baselines(conn, now=None):
 def system_record(conn, now=None):
     """'Whatever the champion was each day': every champion idea of the rules-v1.3 family, across promotions. Counts filled trades only."""
     now = int(now or time.time())
-    rows = _closed_rows(conn, config.STRAT_CHAMPION, like=config.CHAMPION_BASE_VERSION + "%")
-    first = conn.execute("SELECT MIN(created_at) m FROM ideas WHERE strategy=? AND model_version LIKE ?", (config.STRAT_CHAMPION, config.CHAMPION_BASE_VERSION + "%")).fetchone()["m"]
+    rows = _closed_rows(conn, config.STRAT_CHAMPION, like=FAMILY)
+    first = conn.execute("SELECT MIN(created_at) m FROM ideas WHERE strategy=? AND (model_version LIKE ? OR model_version LIKE ?)", (config.STRAT_CHAMPION, *FAMILY)).fetchone()["m"]
     weeks = round((now - first) / WEEK, 1) if first else 0.0
     fb = _meta_get(conn, "forward_baseline") or {}
     base = fb.get("system")
@@ -484,7 +534,7 @@ def scorecard(conn, now=None):
                                             "challengerVsRandom": base.get("challenger"), "championVsRandom": base.get("champion_window")}}
     out["shadows"] = [{"role": s["role"], "params": s["params"], "version": shadow_version(s["params"]),
                        "trades": len(_closed_rows(conn, config.STRAT_CHALLENGER, version=shadow_version(s["params"])))} for s in active_shadows(conn, now)]
-    last = conn.execute("SELECT * FROM challenger_runs ORDER BY cutoff DESC LIMIT 1").fetchone()
+    last = conn.execute("SELECT * FROM challenger_runs WHERE kind='param' ORDER BY cutoff DESC LIMIT 1").fetchone()
     if last:
         m = json.loads(last["metrics"])
         out["lastRun"] = {"cutoff": _iso(last["cutoff"]), "dataHash": last["data_hash"], "status": m.get("status"), "params": m.get("params"),
@@ -501,7 +551,7 @@ def scorecard(conn, now=None):
 def promotions_log(conn, limit=20):
     out = []
     for r in conn.execute("SELECT * FROM promotions ORDER BY cutoff DESC LIMIT ?", (limit,)):
-        d = json.loads(r["decision"]); d["cutoff"] = _iso(r["cutoff"])
+        d = json.loads(r["decision"]); d["cutoff"] = _iso(r["cutoff"]); d["kind"] = r["kind"]
         if d.get("championAfter") and d["championAfter"].get("liveFrom"):
             d["championAfter"]["liveFrom"] = _iso(d["championAfter"]["liveFrom"])
         out.append(d)
@@ -515,5 +565,5 @@ def all_candidates_record(conn):
 
 def analytics_block(conn, now=None):
     now = int(now or time.time())
-    return {"challenger": scorecard(conn, now), "promotions": promotions_log(conn), "systemRecord": system_record(conn, now),
+    return {"challenger": scorecard(conn, now), "promotions": promotions_log(conn), "systemRecord": system_record(conn, now), "championInfo": champion_info(conn, now),
             "allCandidates": all_candidates_record(conn)}

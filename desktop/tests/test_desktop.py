@@ -365,3 +365,38 @@ def test_ai_status_roles(env):
     s = c.get("/api/ai/status").json()
     assert "decision" in s["claude"]["role"].lower() and "basic" in s["nvidia"]["role"].lower() and s["opusSettings"]["opus_auto"] is True
     assert c.post("/api/ai/opus-settings", json={"auto": True, "everyHours": 99, "dailyMax": 0}).json() == {"opus_auto": True, "opus_every_hours": 48, "opus_daily_max": 1}
+
+def test_nvidia_shadow_verdicts_are_recorded_but_never_change_the_list(env, monkeypatch):
+    c, _, tmp = env
+    nim, R = _nim_env(monkeypatch)
+    from setocx_desktop import deep, store, versus
+    make_ideas(monkeypatch, tmp); monkeypatch.setattr(deep, "claude_path", lambda: "claude"); st = versus._conn()
+    ids = [r["id"] for r in st.execute("SELECT id FROM ideas WHERE strategy='champion' AND signal IN ('buy','sell')")]
+    assert versus.run_once() == 0                                                        # no model chosen: nothing is sent
+    nim.set_model(st, "m/x"); _opus_row(st, ids[0], "confirm")
+    sent = []
+    def chat(model, msgs, **k): sent.append(msgs); return "<think>{}</think>" + json.dumps({**A(), "verdict": "reject"})
+    monkeypatch.setattr(nim, "stream_chat", chat)
+    before = c.get("/api/feed").json()["ideas"]
+    assert versus.run_once() == 1 and versus.run_once() == 0                             # only the idea Opus reviewed, and only once
+    assert "opus" not in sent[0][1]["content"].lower()                                   # NVIDIA does not see the Opus verdict
+    assert [(i["id"], i["opus"]["status"]) for i in c.get("/api/feed").json()["ideas"]] == [(i["id"], i["opus"]["status"]) for i in before]
+    assert not any("m/x" in i["provider"] for i in c.get("/api/ai/analysis", params={"ideaId": ids[0]}).json()["items"])
+    s = c.get("/api/opus/versus").json(); assert s["judgedByBoth"] == 1 and s["agreementRate"] == 0 and s["leader"] is None and "0 of 50" in s["headline"]
+    _opus_row(st, ids[1], "confirm"); monkeypatch.setattr(nim, "stream_chat", lambda *a, **k: "no json")
+    t = int(time.time()); [versus.run_once(t + k * 4000) for k in range(5)]
+    r = st.execute("SELECT * FROM ai_shadow WHERE idea_id=?", (ids[1],)).fetchone(); assert r["tries"] == versus.MAX_TRIES and r["verdict"] is None
+
+def test_versus_names_a_leader_only_after_50_shared_finished_ideas(env, monkeypatch):
+    c, _, tmp = env
+    from setocx_desktop import versus
+    make_ideas(monkeypatch, tmp); st = versus._conn(); base = dict(st.execute("SELECT * FROM ideas LIMIT 1").fetchone()); st.execute("DELETE FROM ideas"); now = int(time.time())
+    def add(k, opus, nv, r, nv_at=-50):
+        row = dict(base, id=f"v{k}", strategy="champion", status="closed", filled_at=now, closed_at=now + 9, r_multiple=r, direction="long")
+        st.execute(f"INSERT INTO ideas({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values())); _opus_row(st, f"v{k}", opus, t=now - 100)
+        st.execute("INSERT INTO ai_shadow(idea_id,model,created_at,verdict,result) VALUES(?,?,?,?,?)", (f"v{k}", "m", now + nv_at, nv, json.dumps({**A(), "verdict": nv, "direction_view": "long"}))); st.commit()
+    for k in range(49): add(k, "confirm" if k % 2 else "reject", "reject" if k % 2 else "confirm", 1.0 if k % 2 else -1.0)
+    add(900, "confirm", "reject", 5.0, nv_at=5)                                          # NVIDIA answered after the fill: does not count
+    s = versus.scorecard(); assert s["leader"] is None and s["resolved"] == 49 and s["late"] == 1
+    add(50, "confirm", "reject", 1.0); s = versus.scorecard()
+    assert s["leader"] == "opus" and s["resolved"] == 50 and s["headline"].startswith("Claude Opus is ahead") and s["luck"] < 0.05 and s["opus"]["confirmed"]["trades"] == 25

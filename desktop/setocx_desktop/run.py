@@ -46,6 +46,7 @@ def refresh_loop():
             try: nim.summarise_news(store.conn())            # basic helper: news notes (optional)
             except Exception as e: db.err(conn, 'nvidia', keystore.redact(str(e))[:150]); conn.commit()
             review.tick()                                    # Opus review of gated ideas (optional, rate-limited)
+            from . import versus; versus.tick()              # NVIDIA's own verdict on the same ideas, recorded only (optional, own thread)
         except Exception as e:
             try:
                 from . import keystore

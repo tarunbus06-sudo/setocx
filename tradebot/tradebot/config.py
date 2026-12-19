@@ -18,6 +18,7 @@ def _list(name, default):
     return [s.strip().upper() for s in os.getenv(name, default).split(",") if s.strip()]
 
 DB_PATH = os.getenv("TRADEBOT_DB", "tradebot.db")
+HISTORY_DB = os.getenv("TRADEBOT_HISTORY_DB", "")      # optional long price history (read-only), used only to train the ML challenger
 STOCKS = _list("TRADEBOT_STOCKS", "SPY,QQQ,AAPL,MSFT,NVDA,TSLA,AMZN,GOOGL,META,AMD")
 CRYPTO = _list("TRADEBOT_CRYPTO", "BTC-USD,ETH-USD,SOL-USD")
 POLL_SECONDS = int(os.getenv("TRADEBOT_POLL_SECONDS", "120"))
@@ -131,5 +132,6 @@ def banner():
 
 # ---- champion / challenger learning loop (pre-registration: trade-bot/CHAMPION_CHALLENGER.md) ----
 STRAT_CHAMPION, STRAT_CHALLENGER, STRAT_SPIKE, STRAT_ALL = "champion", "challenger", "spike", "all_candidates"
+STRAT_ML, STRAT_ML_ALL = "challenger_ml", "ml_candidates"       # ML meta-label challenger: kept trades / every price-only candidate (measurement)
 CHAMPION_V13 = {"news_w": 0.35, "min_score": 20.0, "stop_mult": 1.0}      # frozen rules-v1.3 = the starting champion
 CHAMPION_BASE_VERSION = "rules-v1.3"

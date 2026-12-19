@@ -50,7 +50,7 @@ def check_idea(i, signal=None):
 
 def test_feed_shape_matches_spec_4b(app_db):
     c = TestClient(api.app); j = c.get("/api/feed").json()
-    assert set(j) == {"generatedAt", "disclaimer", "banner", "ideas", "watchlist", "markets", "marketStatus", "news", "trackRecord", "sources"}
+    assert set(j) == {"generatedAt", "disclaimer", "banner", "ideas", "watchlist", "champion", "markets", "marketStatus", "news", "trackRecord", "sources"}
     assert j["ideas"] and len(j["ideas"]) <= 5 and len(j["watchlist"]) <= 10
     for i in j["ideas"]: check_idea(i)
     for i in j["watchlist"]: check_idea(i, "watch")

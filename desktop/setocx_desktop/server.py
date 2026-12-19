@@ -12,6 +12,7 @@ def build_app():
     from . import review
     learn.set_opus_provider(review.opus_confirmed_ids)          # Opus-confirmed subset of the stop-rule record is joined here, in the desktop layer
     config.DB_PATH = str(paths.data_dir() / "setocx.db")
+    config.HISTORY_DB = str(paths.data_dir() / "backtest_v2.db")   # long price history for the weekly ML training, if it was downloaded
     store.conn().close()
     try:
         keystore.apply_to_engine()

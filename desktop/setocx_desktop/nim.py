@@ -77,6 +77,24 @@ def test(key):
     n = len(r.json().get("data", []))
     return {"ok": True, "message": f"NVIDIA key works ({n} models available). Pick a model below."}
 
+def stream_chat(model, messages, max_tokens=16000, limit_s=900):
+    """One streamed answer. Slow reasoning models are cut off by the gateway when the request is not streamed."""
+    _wait(); t0 = time.monotonic(); out, fin = [], None
+    try:
+        with requests.post(BASE + "/chat/completions", headers=_headers(), stream=True, timeout=(30, 240),
+                           json={"model": model, "temperature": 0.1, "max_tokens": max_tokens, "stream": True, "messages": messages}) as r:
+            if r.status_code in (401, 403): raise analysis.AuthError("NVIDIA rejected your key. Check it in Settings.")
+            if r.status_code != 200: raise NimError("NVIDIA is busy or rate limiting." if r.status_code == 429 or r.status_code >= 500 else f"NVIDIA returned an error ({r.status_code}).")
+            for line in r.iter_lines():
+                if time.monotonic() - t0 > limit_s: raise NimError("NVIDIA took too long.")
+                if not line.startswith(b"data: {"): continue
+                ch = (json.loads(line[6:]).get("choices") or [{}])[0]
+                out.append((ch.get("delta") or {}).get("content") or ""); fin = ch.get("finish_reason") or fin
+    except requests.RequestException:
+        raise NimError("Could not reach NVIDIA, or the answer was cut off.")
+    if fin == "length": raise NimError("NVIDIA answer was incomplete.")
+    return "".join(out)
+
 # ---------- basic work only: news summaries and tags (Claude Opus makes every decision) ----------
 NEWS_DDL = "CREATE TABLE IF NOT EXISTS news_notes(news_id TEXT PRIMARY KEY, summary TEXT, tag TEXT, model TEXT, created_at INTEGER)"
 TAGS = ("earnings", "analyst", "product", "legal", "macro", "deal", "management", "crypto", "other")

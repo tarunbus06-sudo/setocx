@@ -12,11 +12,15 @@ def cycle(conn):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["run", "loop", "stats", "learn"])
+    p.add_argument("cmd", choices=["run", "loop", "stats", "learn", "learn-ml"])
     p.add_argument("--every", type=int, default=config.POLL_SECONDS)
     a = p.parse_args(); conn = db.connect()
     if a.cmd == "run": cycle(conn)
     elif a.cmd == "learn": print(json.dumps(learn.weekly_job(conn), indent=2, default=str))
+    elif a.cmd == "learn-ml":                                  # one ML retrain at the latest Sunday cutoff, report written to reports/ml_<date>.md (no promotion, nothing saved)
+        from . import learn_ml
+        c = learn.last_sunday(time.time()); res = learn_ml.retrain(conn, c); res.pop("_final", None)
+        path = f"reports/ml_{time.strftime('%Y%m%d', time.gmtime(c))}.md"; learn_ml.write_report(res, path); print("wrote", path, "status", res["status"])
     elif a.cmd == "stats": print(json.dumps(paper.track_record(conn), indent=2, default=str))
     else:
         while True:
