@@ -400,3 +400,7 @@ def test_versus_names_a_leader_only_after_50_shared_finished_ideas(env, monkeypa
     s = versus.scorecard(); assert s["leader"] is None and s["resolved"] == 49 and s["late"] == 1
     add(50, "confirm", "reject", 1.0); s = versus.scorecard()
     assert s["leader"] == "opus" and s["resolved"] == 50 and s["headline"].startswith("Claude Opus is ahead") and s["luck"] < 0.05 and s["opus"]["confirmed"]["trades"] == 25
+
+def test_page_files_are_rechecked_after_an_update(env):
+    c, *_ = env
+    assert c.get("/desktop.js").headers["cache-control"] == "no-cache"

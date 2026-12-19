@@ -34,7 +34,9 @@ def build_app():
                     return JSONResponse({"detail": "bad origin"}, status_code=403)
                 if request.method in ("POST", "PUT", "PATCH") and "application/json" not in request.headers.get("content-type", "").lower():
                     return JSONResponse({"detail": "JSON required"}, status_code=415)
-            return await call_next(request)
+            r = await call_next(request)
+            r.headers.setdefault("Cache-Control", "no-cache")      # the page always matches the installed version after an update
+            return r
         app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != "/api/feed"]
 
         @app.get("/api/feed")
