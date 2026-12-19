@@ -1,0 +1,255 @@
+"""Data providers. Market-data endpoints only: nothing here can place an order."""
+import hashlib, json, re, time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import requests
+from . import config, db
+from .sentiment import score
+
+def _get(url, **kw):
+    r = requests.get(url, headers={**config.UA, **kw.pop("headers", {})}, timeout=15, **kw)
+    r.raise_for_status()
+    return r
+
+def _row(sym, ts, o, h, l, c, v, src):
+    return (sym, config.DEFAULT_SETUP.timeframe, int(ts), float(o), float(h), float(l), float(c), float(v or 0), src)
+
+# ---------- crypto candles (ccxt public OHLCV, no keys) ----------
+def _ccxt_candles(ex_id, sym, label, days=35):
+    """Paged public OHLCV (daily ATR(14) needs ~15+ completed days of hourly bars)."""
+    import ccxt
+    ex = getattr(ccxt, ex_id)({"enableRateLimit": True})
+    tf = config.DEFAULT_SETUP.ccxt_tf
+    since = int((time.time() - days * 86400) * 1000); out = []
+    for _ in range(12):
+        rows = ex.fetch_ohlcv(sym.replace("-", "/"), timeframe=tf, since=since, limit=300)
+        if not rows:
+            break
+        out += rows
+        nxt = rows[-1][0] + 1
+        if nxt <= since or rows[-1][0] / 1000 > time.time() - 3600:
+            break
+        since = nxt
+    return [_row(sym, t // 1000, o, h, l, c, v, label) for t, o, h, l, c, v in {r[0]: r for r in out}.values()]
+
+def coinbase_candles(sym): return _ccxt_candles("coinbaseexchange", sym, "coinbase")
+def kraken_candles(sym): return _ccxt_candles("kraken", sym, "kraken")
+
+CRYPTO_PROVIDERS = [("coinbase", coinbase_candles), ("kraken", kraken_candles)]
+
+# ---------- stock candles ----------
+def alpaca_candles(symbols, days=40):
+    """Market-data client only (alpaca.data). The trading client is never imported."""
+    from alpaca.data.historical import StockHistoricalDataClient
+    from alpaca.data.requests import StockBarsRequest
+    from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+    from alpaca.data.enums import DataFeed
+    client = StockHistoricalDataClient(config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY)
+    req = StockBarsRequest(symbol_or_symbols=list(symbols), timeframe=TimeFrame(config.DEFAULT_SETUP.alpaca_minutes // 60, TimeFrameUnit.Hour),
+                           start=datetime.now(timezone.utc) - timedelta(days=days), feed=DataFeed.IEX)
+    data = client.get_stock_bars(req).data
+    return [_row(sym, b.timestamp.timestamp(), b.open, b.high, b.low, b.close, b.volume, "alpaca-iex")
+            for sym, bars in data.items() for b in bars]
+
+def yahoo_candles(sym):
+    j = _get(f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}", params={"interval": "60m", "range": "3mo"}).json()
+    res = j["chart"]["result"][0]; q = res["indicators"]["quote"][0]; out = []
+    for i, ts in enumerate(res.get("timestamp") or []):
+        if None in (q["open"][i], q["high"][i], q["low"][i], q["close"][i]): continue
+        out.append(_row(sym, ts, q["open"][i], q["high"][i], q["low"][i], q["close"][i], q["volume"][i], "yahoo"))
+    return out
+
+# ---------- news ----------
+def norm_headline(t):
+    return re.sub(r"[^a-z0-9 ]", "", t.lower()).strip()
+
+def make_news(source, provider_id, headline, summary, url, published_at, symbols, now=None):
+    """Return a news row dict, or None when it has no usable timestamp/headline."""
+    if not headline or not url or not published_at:
+        return None
+    text = headline + (". " + summary if summary else "")
+    return {
+        "id": hashlib.sha1(norm_headline(headline).encode()).hexdigest()[:16], "source": source,
+        "provider_id": str(provider_id or ""), "headline": headline, "summary": summary or "", "url": url,
+        "published_at": int(published_at), "ingested_at": int(now or time.time()),
+        "symbols": sorted(set(symbols)), "sentiment": score(text),
+        "sentiment_model": config.SENTIMENT_MODEL, "url_hash": hashlib.sha1(url.encode()).hexdigest(),
+    }
+
+def parse_rss(xml_text):
+    """[(title, url, published_ts)]. Items with no parseable date are dropped (no fake freshness)."""
+    items = []
+    for it in ET.fromstring(xml_text).iter("item"):
+        title = (it.findtext("title") or "").strip(); link = (it.findtext("link") or "").strip()
+        try:
+            ts = int(parsedate_to_datetime(it.findtext("pubDate")).timestamp())
+        except Exception:
+            continue
+        if title and link:
+            items.append((title, link, ts))
+    return items
+
+def tag_crypto(text):
+    """Whole-word keyword tagging: 'sol' must not match 'solution'."""
+    low = text.lower()
+    return [sym for sym, kws in config.CRYPTO_KEYWORDS.items()
+            if any(re.search(rf"\b{re.escape(k)}\b", low) for k in kws)]
+
+def alpaca_news(symbols, limit=50):
+    from alpaca.data.historical.news import NewsClient
+    from alpaca.data.requests import NewsRequest
+    client = NewsClient(config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY)
+    res = client.get_news(NewsRequest(symbols=",".join(dict.fromkeys(a for s in symbols for a in config.query_symbols(s))), limit=limit, sort="desc"))
+    out = []
+    for n in res.data.get("news", []):
+        if not n.created_at:
+            continue
+        syms = [config.normalize_symbol(s) for s in (n.symbols or [])]
+        r = make_news("alpaca-benzinga", n.id, n.headline, n.summary, n.url, n.created_at.timestamp(), syms)
+        if r: out.append(r)
+    return out
+
+_last_call = [0.0]
+
+def finnhub_get(path, params, min_gap=1.1, retries=4):
+    """Finnhub free tier is about 60 calls/min: space calls, back off on 429."""
+    for attempt in range(retries):
+        wait = min_gap - (time.time() - _last_call[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last_call[0] = time.time()
+        r = requests.get("https://finnhub.io/api/v1" + path, params={**params, "token": config.FINNHUB_API_KEY},
+                         headers=config.UA, timeout=15)
+        if r.status_code == 429:
+            time.sleep(float(r.headers.get("Retry-After", 2 ** attempt * 2)))
+            continue
+        r.raise_for_status()
+        return r.json()
+    raise RuntimeError("finnhub rate limit: gave up after retries")
+
+def finnhub_company_news(sym, start, end, chunk_days=7):
+    """Historical company news for a stock. start/end: datetime. Items with no timestamp are dropped."""
+    out, cur = [], start
+    while cur < end:
+        nxt = min(cur + timedelta(days=chunk_days), end)
+        for n in finnhub_get("/company-news", {"symbol": sym, "from": cur.strftime("%Y-%m-%d"), "to": nxt.strftime("%Y-%m-%d")}):
+            if n.get("datetime") and (r := make_news("finnhub-" + str(n.get("source", "")), n.get("id"), n.get("headline"),
+                                                      n.get("summary"), n.get("url"), n["datetime"], [sym])):
+                out.append(r)
+        cur = nxt
+    return out
+
+def finnhub_earnings_dates(sym, start, end):
+    """Upcoming earnings dates (YYYY-MM-DD strings) for a stock between start and end datetimes."""
+    j = finnhub_get("/calendar/earnings", {"symbol": sym, "from": start.strftime("%Y-%m-%d"), "to": end.strftime("%Y-%m-%d")})
+    return sorted({e["date"] for e in (j or {}).get("earningsCalendar", []) if e.get("date")})
+
+def refresh_earnings(conn, symbols, now=None, ttl_h=12, horizon_days=10):
+    """Cache earnings dates (free Finnhub key). Crypto is skipped. Failures are recorded in source_health, not raised."""
+    if not config.FINNHUB_API_KEY:
+        return 0
+    now = now or time.time(); n = 0
+    start = datetime.fromtimestamp(now, timezone.utc)
+    for sym in symbols:
+        if config.asset_class(sym) != "stock":
+            continue
+        row = conn.execute("SELECT checked_at FROM earnings_cache WHERE symbol=?", (sym,)).fetchone()
+        if row and now - row["checked_at"] < ttl_h * 3600:
+            continue
+        try:
+            dates = finnhub_earnings_dates(sym, start, start + timedelta(days=horizon_days))
+            conn.execute("INSERT OR REPLACE INTO earnings_cache VALUES(?,?,?)", (sym, json.dumps(dates), int(now)))
+            db.ok(conn, "finnhub-earnings"); n += 1
+        except Exception as e:
+            db.err(conn, "finnhub-earnings", e)
+    conn.commit()
+    return n
+
+def earnings_in_window(conn, symbol, now, expires_at):
+    """True/False for stocks with a cached lookup, else None (crypto, no key, or never fetched). -> (flag, date|None)"""
+    if config.asset_class(symbol) != "stock":
+        return None
+    row = conn.execute("SELECT dates FROM earnings_cache WHERE symbol=?", (symbol,)).fetchone()
+    if not row:
+        return None
+    day0 = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+    day1 = datetime.fromtimestamp(expires_at, timezone.utc).strftime("%Y-%m-%d")
+    hits = [d for d in json.loads(row["dates"]) if day0 <= d <= day1]
+    return (True, hits[0]) if hits else (False, None)
+
+def yahoo_rss_news(sym):
+    return [r for t, u, ts in parse_rss(_get(config.STOCK_RSS.format(sym=sym)).text)
+            if (r := make_news("yahoo-rss", u, t, "", u, ts, [sym]))]
+
+def crypto_rss_news(feed):
+    out = []
+    for t, u, ts in parse_rss(_get(feed).text):
+        syms = tag_crypto(t)
+        if syms and (r := make_news(feed.split("/")[2], u, t, "", u, ts, syms)):
+            out.append(r)
+    return out
+
+# ---------- orchestration ----------
+def _store_candles(conn, rows):
+    conn.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)", rows)
+
+def _store_news(conn, rows):
+    n = 0
+    for r in rows:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO news(id,source,provider_id,headline,summary,url,published_at,ingested_at,symbols,sentiment,sentiment_model,url_hash) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (r["id"], r["source"], r["provider_id"], r["headline"], r["summary"], r["url"], r["published_at"],
+             r["ingested_at"], __import__("json").dumps(r["symbols"]), r["sentiment"], r["sentiment_model"], r["url_hash"]))
+        n += cur.rowcount
+    return n
+
+def run_ingest(conn):
+    n_c = n_n = 0
+    for sym in config.CRYPTO:
+        for name, fn in CRYPTO_PROVIDERS:
+            try:
+                rows = fn(sym); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows); break
+            except Exception as e:
+                db.err(conn, name, e)
+    stock_done = False
+    if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
+        try:
+            rows = alpaca_candles(config.STOCKS); _store_candles(conn, rows); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
+        except Exception as e:
+            db.err(conn, "alpaca-bars", e)
+    if not stock_done:
+        for sym in config.STOCKS:
+            try:
+                rows = yahoo_candles(sym); _store_candles(conn, rows); db.ok(conn, "yahoo-bars"); n_c += len(rows)
+            except Exception as e:
+                db.err(conn, "yahoo-bars", e)
+    news_ok = False
+    if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY:
+        try:
+            n_n += _store_news(conn, alpaca_news(config.STOCKS + config.CRYPTO)); db.ok(conn, "alpaca-news"); news_ok = True
+        except Exception as e:
+            db.err(conn, "alpaca-news", e)
+    if not news_ok and config.FINNHUB_API_KEY:
+        try:
+            now = datetime.now(timezone.utc)
+            for sym in config.STOCKS:
+                n_n += _store_news(conn, finnhub_company_news(sym, now - timedelta(days=2), now))
+            db.ok(conn, "finnhub-news"); news_ok = True
+        except Exception as e:
+            db.err(conn, "finnhub-news", e)
+    if not news_ok:
+        for sym in config.STOCKS:
+            try:
+                n_n += _store_news(conn, yahoo_rss_news(sym)); db.ok(conn, "yahoo-rss")
+            except Exception as e:
+                db.err(conn, "yahoo-rss", e)
+    for feed in config.GENERAL_RSS:
+        try:
+            n_n += _store_news(conn, crypto_rss_news(feed)); db.ok(conn, "rss:" + feed.split("/")[2])
+        except Exception as e:
+            db.err(conn, "rss:" + feed.split("/")[2], e)
+    refresh_earnings(conn, config.STOCKS)
+    conn.commit()
+    return n_c, n_n

@@ -1,0 +1,3 @@
+-r ../tradebot/requirements.txt
+keyring>=25
+pydantic>=2

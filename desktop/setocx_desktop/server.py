@@ -1,0 +1,50 @@
+"""Builds the one FastAPI app: engine API + desktop routes + the UI files. Binds to 127.0.0.1 only."""
+import json
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from . import keystore, paths, routes, store
+
+def build_app():
+    from tradebot import api, config
+    config.DB_PATH = str(paths.data_dir() / "setocx.db")
+    store.conn().close()
+    try:
+        keystore.apply_to_engine()
+    except keystore.KeystoreError:
+        pass
+    app = api.app
+    if not getattr(app.state, "sx_built", False):
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])   # blocks DNS-rebinding
+        @app.middleware("http")
+        async def csrf(request: Request, call_next):
+            """All writes (engine and desktop routes): same-machine Origin/Referer only, and JSON content type.
+            A cross-site form can only send simple content types, so this blocks forged POSTs from other web pages."""
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                o, rf = request.headers.get("origin"), request.headers.get("referer")
+                from urllib.parse import urlsplit
+                u = urlsplit(rf) if rf else None
+                rf_origin = f"{u.scheme}://{u.netloc}" if u else None
+                if (o and not routes.ORIGIN_OK.match(o)) or (rf_origin and not routes.ORIGIN_OK.match(rf_origin)):
+                    return JSONResponse({"detail": "bad origin"}, status_code=403)
+                if request.method in ("POST", "PUT", "PATCH") and "application/json" not in request.headers.get("content-type", "").lower():
+                    return JSONResponse({"detail": "JSON required"}, status_code=415)
+            return await call_next(request)
+        app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) != "/api/feed"]
+
+        @app.get("/api/feed")
+        def feed():
+            from . import review
+            return review.apply_to_feed(api.feed())
+        app.include_router(routes.router)
+        web = paths.web_dir()
+
+        @app.get("/", response_class=HTMLResponse)
+        def index():
+            html = (web / "index.html").read_text(encoding="utf-8")
+            return html.replace("<body>", "<body><script>window.SX_DESKTOP=true</script>", 1)
+        app.mount("/", StaticFiles(directory=str(web)), name="web")
+        app.state.sx_built = True
+    return app

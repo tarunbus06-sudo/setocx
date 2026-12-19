@@ -1,0 +1,45 @@
+# tradebot backend (advisory only, no order execution)
+
+Ingests free news + price data, scores sentiment, computes technicals, ranks trade ideas
+(ticker, direction, confidence, entry/stop/target, reasons, timestamp) and logs them for paper-trade accuracy tracking.
+**It never places orders.** You trade manually.
+
+## Run
+    python -m venv .venv && . .venv/bin/activate   # needed: `ta` fails to build outside a venv on py3.13
+    pip install -r requirements.txt
+    python -m tradebot.cli run          # one ingest+rank+settle cycle
+    python -m tradebot.cli loop --every 900
+    python -m tradebot.cli stats        # paper-trade accuracy
+    uvicorn tradebot.api:app --reload   # API for the dashboard
+    pytest
+
+> **Run the API on localhost only. Never put it behind a public reverse proxy or tunnel.** The localhost lock on POST endpoints relies on `request.client.host`, which a proxy would make look local.
+
+## API v2 (SETOCX, SPEC 4b). Dashboard uses /api/feed
+- GET /api/feed (ideas buy/sell, watchlist, markets, marketStatus, news, trackRecord, sources)
+- GET /api/health, /api/ideas/{id}, /api/symbols, /api/prices/{symbol}?tf=&range=, /api/news?symbol=&category=&limit=, /api/analytics, /api/settings
+- GET /api/sim/positions, /api/sim/account. POST /api/sim/positions and /api/sim/positions/{id}/close: virtual money, localhost only.
+- POST /api/admin/refresh: localhost only. CORS allows localhost origins only.
+- Nothing talks to a broker. US market status is computed locally (exchange_calendars).
+
+## Sources
+Crypto candles: ccxt public OHLCV, Coinbase then Kraken (no keys). Stocks: alpaca-py data clients only (ALPACA_KEY_ID/ALPACA_SECRET_KEY, market data), Yahoo fallback.
+News: Alpaca/Benzinga with key, else Yahoo RSS; plus CoinDesk/Cointelegraph RSS (whole-word tagging, undated items dropped).
+Alpaca free-plan news access is UNVERIFIED until tested with a real key.
+
+## Rules
+News must exist and agree with price direction; stale symbols (last bar > 3 bars old) are skipped; one open idea per symbol+direction.
+Setup: 1h signals, stop 1.5 x daily ATR, 2R target, horizon 1-5 days stocks / 1-3 days crypto; ideas with round-trip cost above 0.15R are skipped. A fill happens at the next bar open; gaps exit at the open.
+Signals: buy/sell = all gates pass (clear price trend, agreeing news, cost ok); watch = exactly one gate fails (not paper-tracked). validation stays `unvalidated` until a real M4 run passes.
+Paper P&L is net of costs (5 bps/side stocks, 15 bps/side crypto, +5 bps stop slippage); avgR reported.
+
+## Notes
+- Weights in ranker.py are untuned guesses. Use /stats after a few weeks of paper trades before trusting confidence numbers.
+- Headline sentiment (VADER + finance lexicon) is crude; upgrade path: FinBERT.
+
+- Earnings: with FINNHUB_API_KEY, stock ideas get `risk.earningsInWindow` true/false from Finnhub's earnings calendar (cached 12h); crypto stays null. Simulator P&L uses the same per-side costs as paper.
+
+## Backtest and diagnostics (see reports/RUNBOOK_m5.md and reports/preregistration_m5.md)
+- Sizing (rules-v1.3): stop 1.0 x daily ATR, target min(2R, 1 x daily ATR x sqrt(horizon days)); actual R:R is stored per idea.
+- Data guards: alpaca-py `limit` is a TOTAL cap, so history is fetched per symbol/chunk with limit=None; crypto symbols are normalised (BTCUSD -> BTC-USD); every fetch ends with a coverage check (0 items in a symbol-month, or under 20/month for liquid names, prints a WARNING and shows in the report header and /api/analytics `dataWarnings`).
+- Invalidate a bad run: `python -m tradebot.diagnostics --db X --invalidate "reason"`; Analytics ignores invalid runs.

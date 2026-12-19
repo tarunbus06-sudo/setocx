@@ -1,0 +1,40 @@
+# Keys and secrets: never commit. Real keys live in Windows Credential Manager.
+.env*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*secret*
+*credential*
+*token*.json
+!setocx/tokens.css
+
+# Data, databases, logs
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.jsonl
+AppData/
+data/
+experiments/
+
+# Reports made from real runs on a PC
+m5_*.md
+m5_*.json
+news_funnel*
+tradebot/reports/*.json
+
+# Backups, shortcuts, caches, environments
+backup/
+*.lnk
+*.bak
+*.zip
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+.idea/
+.vscode/
