@@ -22,7 +22,7 @@ def _ccxt_candles(ex_id, sym, label, days=35):
     ex = getattr(ccxt, ex_id)({"enableRateLimit": True})
     tf = config.DEFAULT_SETUP.ccxt_tf
     since = int((time.time() - days * 86400) * 1000); out = []
-    for _ in range(12):
+    for _ in range(12 + days // 10):
         rows = ex.fetch_ohlcv(sym.replace("-", "/"), timeframe=tf, since=since, limit=300)
         if not rows:
             break
@@ -33,8 +33,8 @@ def _ccxt_candles(ex_id, sym, label, days=35):
         since = nxt
     return [_row(sym, t // 1000, o, h, l, c, v, label) for t, o, h, l, c, v in {r[0]: r for r in out}.values()]
 
-def coinbase_candles(sym): return _ccxt_candles("coinbaseexchange", sym, "coinbase")
-def kraken_candles(sym): return _ccxt_candles("kraken", sym, "kraken")
+def coinbase_candles(sym, days=35): return _ccxt_candles("coinbaseexchange", sym, "coinbase", days)
+def kraken_candles(sym, days=35): return _ccxt_candles("kraken", sym, "kraken", days)
 
 CRYPTO_PROVIDERS = [("coinbase", coinbase_candles), ("kraken", kraken_candles)]
 
@@ -215,18 +215,30 @@ def after_main_source(conn, sym, rows):
     last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source='alpaca-iex'", (sym, config.TIMEFRAME)).fetchone()[0]
     return rows if last is None else [r for r in rows if r[2] >= last + 3600]
 
+def fetch_days(conn, sym, source, usual):
+    """How far back to ask for bars: the full warm-up once per symbol, later the usual window (longer if the PC was off for weeks)."""
+    if not conn.execute("SELECT 1 FROM meta WHERE key=?", (f"warmup:{sym}",)).fetchone():
+        return config.WARMUP_DAYS
+    last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source=?", (sym, config.TIMEFRAME, source)).fetchone()[0]
+    return max(usual, min(config.WARMUP_DAYS, int((time.time() - (last or 0)) // 86400) + 2))
+
+def warmed_up(conn, syms):
+    conn.executemany("INSERT OR REPLACE INTO meta VALUES(?, '1')", [(f"warmup:{s}",) for s in syms])
+
 def run_ingest(conn):
     n_c = n_n = 0
     for sym in config.CRYPTO:
         for name, fn in CRYPTO_PROVIDERS:
             try:
-                rows = fn(sym); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows); break
+                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows)
+                if name == "coinbase" and rows: warmed_up(conn, [sym])      # the backup source only offers about 30 days
+                break
             except Exception as e:
                 db.err(conn, name, e)
     stock_done = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
         try:
-            rows = alpaca_candles(config.STOCKS); _store_candles(conn, rows); drop_backup_bars(conn, rows); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
+            rows = alpaca_candles(config.STOCKS, days=max(fetch_days(conn, s, "alpaca-iex", 40) for s in config.STOCKS)); _store_candles(conn, rows); drop_backup_bars(conn, rows); warmed_up(conn, {r[0] for r in rows}); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
         except Exception as e:
             db.err(conn, "alpaca-bars", e)
     if not stock_done:

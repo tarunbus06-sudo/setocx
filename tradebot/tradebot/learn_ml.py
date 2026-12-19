@@ -444,7 +444,7 @@ def run_cutoff(conn, cutoff, now=None, retrain_fn=None, **kw):
     return {"cutoff": cutoff, "kind": "ml", "runId": run_id, "status": res["status"], "promoted": decision["promoted"], "decision": decision}
 
 # ---------------- live shadow scoring ----------------
-def _bars_df(conn, sym, asof, n=3300):
+def _bars_df(conn, sym, asof, n=config.LIVE_BARS):
     rows = conn.execute("SELECT ts,open,high,low,close,volume FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts",
                         (sym, config.SETUP_1H.timeframe, config.SETUP_1H.bar_seconds, asof, n)).fetchall()
     return pd.DataFrame([dict(r) for r in rows]) if rows else None

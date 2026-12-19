@@ -157,8 +157,8 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, n
         if s in config.BENCHMARKS:
             continue                                                  # benchmarks only: no ideas
         candles = [dict(r) for r in conn.execute(
-            "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT 600) ORDER BY ts",
-            (s, setup.timeframe, bar, asof))]
+            "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts",
+            (s, setup.timeframe, bar, asof, config.LIVE_BARS))]
         if not candles or asof - candles[-1]["ts"] > config.STALE_BARS * bar:   # stale data guard
             continue
         news = [dict(r) for r in conn.execute(
@@ -224,7 +224,7 @@ def rank_spike(conn, asof=None, setup=None, top=5):
         if s in config.BENCHMARKS:
             continue
         candles = [dict(r) for r in conn.execute(
-            "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT 600) ORDER BY ts", (s, setup.timeframe, bar, asof))]
+            "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts", (s, setup.timeframe, bar, asof, config.LIVE_BARS))]
         if len(candles) < 40 or asof - candles[-1]["ts"] > config.STALE_BARS * bar or candles[-1]["ts"] - candles[-2]["ts"] != bar:
             continue
         rows = conn.execute("SELECT n.id, n.sentiment, n.published_at FROM news n, json_each(n.symbols) j WHERE j.value=? AND n.published_at<=? ORDER BY n.published_at",

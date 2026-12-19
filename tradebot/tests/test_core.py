@@ -240,7 +240,37 @@ def test_backup_stock_bars_never_interleave_with_the_main_source(monkeypatch):
     yahoo = [bar(t0 + 1800 + i * 3600, "yahoo") for i in range(6)]; monkeypatch.setattr(ingest, "yahoo_candles", lambda s: yahoo)
     monkeypatch.setattr(config, "ALPACA_KEY_ID", ""); ingest.run_ingest(conn); assert len(get()) == 6                      # no Alpaca key yet: Yahoo only
     monkeypatch.setattr(config, "ALPACA_KEY_ID", "k"); monkeypatch.setattr(config, "ALPACA_SECRET_KEY", "s")
-    monkeypatch.setattr(ingest, "alpaca_candles", lambda s: [bar(t0 + i * 3600, "alpaca-iex") for i in range(3)])
+    monkeypatch.setattr(ingest, "alpaca_candles", lambda s, **k: [bar(t0 + i * 3600, "alpaca-iex") for i in range(3)])
     ingest.run_ingest(conn); assert get() == [(t0 + i * 3600, "alpaca-iex") for i in range(3)]                              # Alpaca works: one clean series
-    monkeypatch.setattr(ingest, "alpaca_candles", lambda s: 1 / 0)
+    monkeypatch.setattr(ingest, "alpaca_candles", lambda s, **k: 1 / 0)
     ingest.run_ingest(conn); assert get()[3:] == [(t0 + 1800 + i * 3600, "yahoo") for i in range(3, 6)]                     # outage: Yahoo continues after the last Alpaca bar
+
+
+def test_live_features_match_the_backtest_features(monkeypatch):
+    """Parity: the live path (last LIVE_BARS bars in the database) and the backtest path (the whole history) must agree at the same bar."""
+    import numpy as np, pandas as pd
+    from tradebot import backtest as bt, learn_ml
+    n = 24 * 500; t0 = 1_700_000_000 // 86400 * 86400; rng = np.random.default_rng(5)
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, n))); o = np.r_[c[0], c[:-1]]; ts = t0 + np.arange(n) * 3600
+    df = pd.DataFrame({"ts": ts, "open": o, "high": np.maximum(o, c) * 1.002, "low": np.minimum(o, c) * 0.998, "close": c, "volume": rng.uniform(1, 9, n)})
+    conn = db.connect(":memory:"); live = df.iloc[-config.WARMUP_DAYS * 24:]                                     # what a warmed-up live database holds
+    conn.executemany("INSERT INTO candles VALUES('BTC-USD','1h',?,?,?,?,?,?,'coinbase')", live.itertuples(index=False, name=None)); conn.commit()
+    back = {f["bar_ts"]: f for _, _, f, _ in bt.decision_table({"BTC-USD": df}, {}, config.SETUP_1H)}; ml = learn_ml.ml_frame(df, df)
+    seen = {}
+    monkeypatch.setattr(ranker, "score_symbol", lambda s, candles, *a, **k: seen.update(f=features.compute(candles, config.SETUP_1H)))
+    for i in range(n - 48, n, 5):
+        asof = int(ts[i]) + 3600; ranker.rank_all(conn, asof=asof, use_news=False); f = seen["f"]; g = back[float(ts[i])]
+        assert set(f) == set(g) and all(abs(f[k] - g[k]) <= 1e-6 * max(1e-9, abs(g[k])) for k in f), {k: (f[k], g[k]) for k in f}
+        d = learn_ml._bars_df(conn, "BTC-USD", asof); a, b = learn_ml.ml_frame(d, d).iloc[-1], ml.loc[ts[i]]
+        assert a.notna().all() and np.allclose(a, b, rtol=1e-6, atol=1e-9)
+
+
+def test_first_run_downloads_the_full_warm_up_once(monkeypatch):
+    conn = db.connect(":memory:"); now = int(time.time()); asked = []
+    monkeypatch.setattr(config, "STOCKS", []); monkeypatch.setattr(config, "CRYPTO", ["BTC-USD"]); monkeypatch.setattr(config, "GENERAL_RSS", [])
+    monkeypatch.setattr(ingest, "refresh_earnings", lambda *a: None)
+    for n in ("alpaca_news", "finnhub_company_news"): monkeypatch.setattr(ingest, n, lambda *a: [])
+    def fake(sym, days): asked.append(days); return [ingest._row(sym, now - 3600, 1, 1, 1, 1, 1, "coinbase")]
+    monkeypatch.setattr(ingest, "CRYPTO_PROVIDERS", [("coinbase", fake)])
+    ingest.run_ingest(conn); ingest.run_ingest(conn); assert asked == [config.WARMUP_DAYS, 35]
+    conn.execute("UPDATE candles SET ts=ts-60*86400"); ingest.run_ingest(conn); assert asked[-1] >= 60             # PC off for two months: no gap

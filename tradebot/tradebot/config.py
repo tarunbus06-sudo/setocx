@@ -25,6 +25,10 @@ ALPACA_KEY_ID = os.getenv("ALPACA_KEY_ID", "")
 ALPACA_SECRET_KEY = os.getenv("ALPACA_SECRET_KEY", "")
 UA = {"User-Agent": "tradebot/0.2"}
 
+# The live path must see enough past bars to give the same features as the backtest: the daily ATR is recursive (a short window leaves it
+# several % off) and the 50-day averages need 50 full days. 330 days brings the ATR difference below one part in a million.
+WARMUP_DAYS = 330
+LIVE_BARS = 8000          # bars read per symbol at decision time (330 days x 24h, rounded up)
 STALE_BARS = 3            # skip symbol if last bar older than this many intervals
 SENTIMENT_MODEL = "vader+fin-lexicon"
 FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "")
