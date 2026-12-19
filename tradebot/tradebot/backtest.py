@@ -566,6 +566,17 @@ def fetch_news_history(conn, client, symbols, t0, t1, chunk_days=90):
     return {s: {"items": n, "errors": errors.get(s, [])} for s, n in total.items()}
 
 # ---------------- real history loader (needs network + keys; untested in sandbox) ----------------
+def fetch_stock_bars(conn, client, symbols, st, t0, t1):
+    """Alpaca IEX bars into `candles` (market data only). Shared by fetch_history and the live/backtest parity check. Bar timestamps are bar STARTS."""
+    from alpaca.data.requests import StockBarsRequest
+    from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+    from alpaca.data.enums import DataFeed
+    tf = TimeFrame(st.alpaca_minutes // 60, TimeFrameUnit.Hour) if st.alpaca_minutes >= 60 else TimeFrame(st.alpaca_minutes, TimeFrameUnit.Minute)
+    data = client.get_stock_bars(StockBarsRequest(symbol_or_symbols=list(symbols), timeframe=tf, start=t0, end=t1, feed=DataFeed.IEX)).data
+    conn.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)",
+                     [(s, st.timeframe, int(b.timestamp.timestamp()), b.open, b.high, b.low, b.close, b.volume, "alpaca-iex") for s, bs in data.items() for b in bs])
+    conn.commit()
+
 def fetch_history(conn, start, end, setups=(config.SETUP_1H, config.SETUP_15M)):
     """Alpaca IEX bars + news for stocks (Finnhub company-news fallback), ccxt coinbaseexchange paged OHLCV for crypto.
     Market data only. Crypto news history needs Alpaca news (Finnhub free has no crypto history)."""
@@ -581,10 +592,7 @@ def fetch_history(conn, start, end, setups=(config.SETUP_1H, config.SETUP_15M)):
         from alpaca.data.enums import DataFeed
         c = StockHistoricalDataClient(config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY)
         for st in setups:
-            tf = TimeFrame(st.alpaca_minutes // 60, TimeFrameUnit.Hour) if st.alpaca_minutes >= 60 else TimeFrame(st.alpaca_minutes, TimeFrameUnit.Minute)
-            data = c.get_stock_bars(StockBarsRequest(symbol_or_symbols=config.STOCKS, timeframe=tf, start=t0, end=t1, feed=DataFeed.IEX)).data
-            conn.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)",
-                             [(s, st.timeframe, int(b.timestamp.timestamp()), b.open, b.high, b.low, b.close, b.volume, "alpaca-iex") for s, bs in data.items() for b in bs])
+            fetch_stock_bars(conn, c, config.STOCKS, st, t0, t1)
         try:
             log = fetch_news_history(conn, NewsClient(config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY), config.STOCKS + config.CRYPTO, t0, t1)
             for s, v in log.items():

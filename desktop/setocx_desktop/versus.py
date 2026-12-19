@@ -75,12 +75,12 @@ def scorecard(c=None):
     ideas, using verdicts given before the idea filled. The leader is the one with the higher total R."""
     c = c or _conn(); c.execute(DDL)
     agree = both = 0; rows = []; late = 0
-    for s in c.execute("SELECT s.*, i.direction, i.status, i.filled_at, i.closed_at, i.r_multiple FROM ai_shadow s JOIN ideas i ON i.id=s.idea_id WHERE s.verdict IS NOT NULL").fetchall():
+    for s in c.execute("SELECT s.*, i.direction, i.status, i.filled_at, i.closed_at, i.r_multiple, i.pre_parity FROM ai_shadow s JOIN ideas i ON i.id=s.idea_id WHERE s.verdict IS NOT NULL").fetchall():
         q = "SELECT result FROM ai_analysis WHERE idea_id=? AND model LIKE 'claude:%' AND created_at<=? ORDER BY created_at DESC LIMIT 1"
         o = c.execute(q, (s["idea_id"], s["created_at"])).fetchone()
         if o:
             both += 1; agree += json.loads(o["result"])["verdict"] == s["verdict"]
-        if s["status"] == "open" or s["r_multiple"] is None or not s["filled_at"]: continue
+        if s["status"] == "open" or s["r_multiple"] is None or not s["filled_at"] or s["pre_parity"]: continue
         o = c.execute(q, (s["idea_id"], s["filled_at"])).fetchone()
         if not o or s["created_at"] > s["filled_at"]: late += 1; continue
         rows.append({"r": s["r_multiple"], "opus": _takes(json.loads(o["result"]), s["direction"]), "nvidia": _takes(json.loads(s["result"]), s["direction"])})

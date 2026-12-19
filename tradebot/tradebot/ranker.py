@@ -3,6 +3,7 @@ Point-in-time: only COMPLETED bars (ts + bar <= asof) and news published <= asof
 import json, math, time, uuid
 from . import config, features
 
+MAX_BARS = 10000          # bars loaded per symbol: the daily ATR(14) is Wilder-smoothed, so live needs ~1 year of history to equal the backtest value
 W = {"trend": 0.30, "momentum": 0.20, "news": 0.35, "volume": 0.15}
 NEWS_HALF_LIFE_H = 2
 MIN_NEWS_SENT = 0.05
@@ -158,7 +159,7 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, n
             continue                                                  # benchmarks only: no ideas
         candles = [dict(r) for r in conn.execute(
             "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts",
-            (s, setup.timeframe, bar, asof, config.LIVE_BARS))]
+            (s, setup.timeframe, bar, asof, MAX_BARS))]
         if not candles or asof - candles[-1]["ts"] > config.STALE_BARS * bar:   # stale data guard
             continue
         news = [dict(r) for r in conn.execute(
@@ -224,7 +225,7 @@ def rank_spike(conn, asof=None, setup=None, top=5):
         if s in config.BENCHMARKS:
             continue
         candles = [dict(r) for r in conn.execute(
-            "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts", (s, setup.timeframe, bar, asof, config.LIVE_BARS))]
+            "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts", (s, setup.timeframe, bar, asof, MAX_BARS))]
         if len(candles) < 40 or asof - candles[-1]["ts"] > config.STALE_BARS * bar or candles[-1]["ts"] - candles[-2]["ts"] != bar:
             continue
         rows = conn.execute("SELECT n.id, n.sentiment, n.published_at FROM news n, json_each(n.symbols) j WHERE j.value=? AND n.published_at<=? ORDER BY n.published_at",

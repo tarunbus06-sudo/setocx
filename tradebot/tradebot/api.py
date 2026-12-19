@@ -171,7 +171,7 @@ def daily_closes(conn, sym, days=120):
 @app.get("/api/analytics")
 def analytics():
     conn = db.connect()
-    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL ORDER BY closed_at").fetchall()
+    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 ORDER BY closed_at").fetchall()
     paper_out = None
     if closed:
         cum = peak = 0.0; eq, dd = [], []
@@ -200,9 +200,9 @@ def analytics():
     for strat in ("spike",):
         # the spike forward test stays frozen to its model version
         ver = config.DEFAULT_SETUP.model_version + "-spike"
-        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL ORDER BY closed_at", (strat, ver)).fetchall()
+        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 ORDER BY closed_at", (strat, ver)).fetchall()
         n = len(rows); rs = [r["r_multiple"] for r in rows]
-        first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=?", (strat, ver)).fetchone()[0]
+        first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=? AND COALESCE(pre_parity,0)=0", (strat, ver)).fetchone()[0]
         weeks = round((time.time() - first) / (7 * 86400), 1) if first else 0.0
         reached = n >= PAPER_TARGET and weeks >= config.FORWARD_MIN_WEEKS
         by_strategy[strat] = {"modelVersion": ver, "paperTrades": n, "target": PAPER_TARGET, "progressPct": round(min(n / PAPER_TARGET, 1) * 100, 1),

@@ -247,7 +247,7 @@ def evaluate_rules(ev):
     return all(v["pass"] for v in checks.values()), checks
 
 def _closed_rows(conn, strategy, version=None, like=None, since=None, until=None):
-    q = "SELECT * FROM ideas WHERE strategy=? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL"
+    q = "SELECT * FROM ideas WHERE strategy=? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0"      # pre-parity ideas (short-history ATR stops) never count as evidence
     args = [strategy]
     if version: q += " AND model_version=?"; args.append(version)
     if like:
@@ -497,7 +497,7 @@ def system_record(conn, now=None):
     """'Whatever the champion was each day': every champion idea of the rules-v1.3 family, across promotions. Counts filled trades only."""
     now = int(now or time.time())
     rows = _closed_rows(conn, config.STRAT_CHAMPION, like=FAMILY)
-    first = conn.execute("SELECT MIN(created_at) m FROM ideas WHERE strategy=? AND (model_version LIKE ? OR model_version LIKE ?)", (config.STRAT_CHAMPION, *FAMILY)).fetchone()["m"]
+    first = conn.execute("SELECT MIN(created_at) m FROM ideas WHERE strategy=? AND COALESCE(pre_parity,0)=0 AND (model_version LIKE ? OR model_version LIKE ?)", (config.STRAT_CHAMPION, *FAMILY)).fetchone()["m"]
     weeks = round((now - first) / WEEK, 1) if first else 0.0
     fb = _meta_get(conn, "forward_baseline") or {}
     base = fb.get("system")
@@ -524,6 +524,7 @@ def system_record(conn, now=None):
         versions.setdefault(r["model_version"], []).append(r)
     return {"metrics": m, "since": _iso(first), "weeksElapsed": weeks, "target": config.FORWARD_TARGET_TRADES, "minWeeks": config.FORWARD_MIN_WEEKS,
             "progressPct": round(min(n / config.FORWARD_TARGET_TRADES, 1) * 100, 1), "checkpointReached": reached,
+            "preParityExcluded": conn.execute("SELECT COUNT(*) FROM ideas WHERE strategy=? AND pre_parity=1 AND status!='open' AND filled_at IS NOT NULL", (config.STRAT_CHAMPION,)).fetchone()[0],
             "vsRandom": base, "pThreshold": STOP_P, "beatsRandom": beats if reached else None, "status": status, "opusConfirmedSubset": opus,
             "versions": [{"modelVersion": v, "trades": len(x), "avgR": _avg(x)} for v, x in versions.items()]}
 

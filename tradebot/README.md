@@ -63,3 +63,11 @@ Spec: `/mnt/project-files/trade-bot/CHAMPION_CHALLENGER.md` (frozen). Code: `tra
 - `/api/analytics.challengerMl`: evidence label, OOS kept/base/skipped, calibration (Brier + bins), forward record, skipped trades and what they did, guardrails, kill-switch state.
 - Calibration (isotonic by PAV, Platt) is implemented in numpy; `scikit-learn` is only needed by the cross-check test (skipped if it will not import). The report and card carry an OOS decile lift table and say "model has no ranking skill" when there is no monotone lift.
 - History: retraining (param and ML) merges `backtest.db` next to the live DB (or `TRADEBOT_HISTORY_DB`, os.pathsep-separated) with the live DB, deduped (candles by symbol+ts, news by id; live wins).
+
+## Live/backtest parity check
+`python -m tradebot.cli parity SYMBOL START END` (e.g. `parity AAPL 2026-01-05 2026-02-05`, `parity BTC-USD 2026-01-05 2026-02-05`) fetches the
+same window through the live ingest path and the backtest fetch path and checks: identical bar timestamps (bar-START convention; stocks `:00` from Alpaca,
+crypto also `:00`), identical OHLCV, identical features (`compute_frame` on both, and live-style `compute` on the last 10,000 bars vs `compute_frame`).
+Prints `PARITY OK` (exit 0) or `PARITY FAILED` with each problem (exit 1); exit 2 on usage/network error. Needs network, and Alpaca data keys for stocks.
+Live now keeps ~420 days of hourly bars per symbol (`ingest.ensure_depth`, one backfill, at most one attempt a day) because the daily ATR(14) is
+Wilder-smoothed: a 35-day window gave a stop ATR ~5% off the backtested value for crypto.

@@ -12,9 +12,14 @@ def cycle(conn):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["run", "loop", "stats", "learn", "learn-ml"])
+    p.add_argument("cmd", choices=["run", "loop", "stats", "learn", "learn-ml", "parity"])
+    p.add_argument("args", nargs="*")
     p.add_argument("--every", type=int, default=config.POLL_SECONDS)
-    a = p.parse_args(); conn = db.connect()
+    a = p.parse_args()
+    if a.cmd == "parity":                                       # live-vs-backtest data parity for one symbol/window (needs network + data keys; no DB)
+        from . import parity
+        raise SystemExit(parity.main(a.args))
+    conn = db.connect()
     if a.cmd == "run": cycle(conn)
     elif a.cmd == "learn": print(json.dumps(learn.weekly_job(conn), indent=2, default=str))
     elif a.cmd == "learn-ml":                                  # one ML retrain at the latest Sunday cutoff, report written to reports/ml_<date>.md (no promotion, nothing saved)

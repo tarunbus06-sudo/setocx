@@ -16,38 +16,39 @@ def _row(sym, ts, o, h, l, c, v, src):
     return (sym, config.DEFAULT_SETUP.timeframe, int(ts), float(o), float(h), float(l), float(c), float(v or 0), src)
 
 # ---------- crypto candles (ccxt public OHLCV, no keys) ----------
-def _ccxt_candles(ex_id, sym, label, days=35):
-    """Paged public OHLCV (daily ATR(14) needs ~15+ completed days of hourly bars)."""
+def _ccxt_candles(ex_id, sym, label, days=35, since_ms=None, until_ms=None, pages=12, ex=None):
+    """Paged public OHLCV (daily ATR(14) needs ~15+ completed days of hourly bars; matching the backtest needs ~400, see ensure_depth).
+    since_ms/until_ms select an explicit window (used by the parity check); the live default is the last `days`. Bar timestamps are bar STARTS (ccxt convention)."""
     import ccxt
-    ex = getattr(ccxt, ex_id)({"enableRateLimit": True})
+    ex = ex or getattr(ccxt, ex_id)({"enableRateLimit": True})
     tf = config.DEFAULT_SETUP.ccxt_tf
-    since = int((time.time() - days * 86400) * 1000); out = []
-    for _ in range(12 + days // 10):
+    since = since_ms if since_ms is not None else int((time.time() - days * 86400) * 1000); out = []
+    for _ in range(pages):
         rows = ex.fetch_ohlcv(sym.replace("-", "/"), timeframe=tf, since=since, limit=300)
         if not rows:
             break
         out += rows
         nxt = rows[-1][0] + 1
-        if nxt <= since or rows[-1][0] / 1000 > time.time() - 3600:
+        if nxt <= since or rows[-1][0] / 1000 > time.time() - 3600 or (until_ms is not None and rows[-1][0] >= until_ms):
             break
         since = nxt
-    return [_row(sym, t // 1000, o, h, l, c, v, label) for t, o, h, l, c, v in {r[0]: r for r in out}.values()]
+    return [_row(sym, t // 1000, o, h, l, c, v, label) for t, o, h, l, c, v in {r[0]: r for r in out if until_ms is None or r[0] < until_ms}.values()]
 
-def coinbase_candles(sym, days=35): return _ccxt_candles("coinbaseexchange", sym, "coinbase", days)
-def kraken_candles(sym, days=35): return _ccxt_candles("kraken", sym, "kraken", days)
+def coinbase_candles(sym, days=35): return _ccxt_candles("coinbaseexchange", sym, "coinbase", days=days, pages=12 + days // 10)
+def kraken_candles(sym, days=35): return _ccxt_candles("kraken", sym, "kraken", days=days, pages=12 + days // 10)
 
 CRYPTO_PROVIDERS = [("coinbase", coinbase_candles), ("kraken", kraken_candles)]
 
 # ---------- stock candles ----------
-def alpaca_candles(symbols, days=40):
-    """Market-data client only (alpaca.data). The trading client is never imported."""
+def alpaca_candles(symbols, days=40, start=None, end=None, client=None):
+    """Market-data client only (alpaca.data). The trading client is never imported. start/end select an explicit window (parity check); the live default is the last `days`."""
     from alpaca.data.historical import StockHistoricalDataClient
     from alpaca.data.requests import StockBarsRequest
     from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
     from alpaca.data.enums import DataFeed
-    client = StockHistoricalDataClient(config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY)
+    client = client or StockHistoricalDataClient(config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY)
     req = StockBarsRequest(symbol_or_symbols=list(symbols), timeframe=TimeFrame(config.DEFAULT_SETUP.alpaca_minutes // 60, TimeFrameUnit.Hour),
-                           start=datetime.now(timezone.utc) - timedelta(days=days), feed=DataFeed.IEX)
+                           start=start or datetime.now(timezone.utc) - timedelta(days=days), end=end, feed=DataFeed.IEX)
     data = client.get_stock_bars(req).data
     return [_row(sym, b.timestamp.timestamp(), b.open, b.high, b.low, b.close, b.volume, "alpaca-iex")
             for sym, bars in data.items() for b in bars]
@@ -215,30 +216,58 @@ def after_main_source(conn, sym, rows):
     last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source='alpaca-iex'", (sym, config.TIMEFRAME)).fetchone()[0]
     return rows if last is None else [r for r in rows if r[2] >= last + 3600]
 
-def fetch_days(conn, sym, source, usual):
-    """How far back to ask for bars: the full warm-up once per symbol, later the usual window (longer if the PC was off for weeks)."""
-    if not conn.execute("SELECT 1 FROM meta WHERE key=?", (f"warmup:{sym}",)).fetchone():
-        return config.WARMUP_DAYS
-    last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source=?", (sym, config.TIMEFRAME, source)).fetchone()[0]
-    return max(usual, min(config.WARMUP_DAYS, int((time.time() - (last or 0)) // 86400) + 2))
+DEPTH_DAYS = 420            # the daily ATR(14) uses Wilder smoothing: it needs ~1 year of history to equal the backtest's value (factor (13/14)^n)
+DEPTH_MIN_SPAN = 380 * 86400
 
-def warmed_up(conn, syms):
-    conn.executemany("INSERT OR REPLACE INTO meta VALUES(?, '1')", [(f"warmup:{s}",) for s in syms])
+def ensure_depth(conn, now=None):
+    """One-time backfill so live features equal the backtest's. A symbol whose stored bars start later than DEPTH_MIN_SPAN ago gets DEPTH_DAYS of
+    history (at most one attempt a day; a symbol that cannot supply it, e.g. listed later, just keeps what exists). Returns rows stored."""
+    now = int(now or time.time()); n = 0
+    last = conn.execute("SELECT value FROM meta WHERE key='depth_try'").fetchone()
+    if last and now - int(last["value"]) < 86400:
+        return 0
+    short = {r["symbol"] for r in conn.execute("SELECT symbol, MIN(ts) lo FROM candles WHERE timeframe=? GROUP BY symbol", (config.DEFAULT_SETUP.timeframe,)) if r["lo"] > now - DEPTH_MIN_SPAN}
+    short |= {s for s in config.CRYPTO + config.STOCKS if not conn.execute("SELECT 1 FROM candles WHERE symbol=? LIMIT 1", (s,)).fetchone()}
+    if not short:
+        return 0
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('depth_try', ?)", (str(now),))
+    pages = DEPTH_DAYS * 24 // 300 + 4
+    for sym in [s for s in config.CRYPTO if s in short]:
+        for name, fn in (("coinbaseexchange", "coinbase"), ("kraken", "kraken")):
+            try:
+                rows = _ccxt_candles(name, sym, fn, days=DEPTH_DAYS, pages=pages); _store_candles(conn, rows); n += len(rows); break
+            except Exception as e:
+                db.err(conn, fn, e)
+    st = [s for s in config.STOCKS if s in short]
+    if st and config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY:
+        try:
+            rows = alpaca_candles(st, days=DEPTH_DAYS); _store_candles(conn, rows); n += len(rows)
+        except Exception as e:
+            db.err(conn, "alpaca-bars", e)
+    conn.commit()
+    return n
+
+def fetch_days(conn, sym, source, usual):
+    """The usual window, or longer if the PC was off for weeks: a gap in the bars would make live features differ from the backtest's."""
+    last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source=?", (sym, config.TIMEFRAME, source)).fetchone()[0]
+    return usual if last is None else max(usual, min(DEPTH_DAYS, int((time.time() - last) // 86400) + 2))
 
 def run_ingest(conn):
     n_c = n_n = 0
+    try:
+        n_c += ensure_depth(conn)
+    except Exception as e:
+        db.err(conn, "depth-backfill", e)
     for sym in config.CRYPTO:
         for name, fn in CRYPTO_PROVIDERS:
             try:
-                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows)
-                if name == "coinbase" and rows: warmed_up(conn, [sym])      # the backup source only offers about 30 days
-                break
+                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows); break
             except Exception as e:
                 db.err(conn, name, e)
     stock_done = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
         try:
-            rows = alpaca_candles(config.STOCKS, days=max(fetch_days(conn, s, "alpaca-iex", 40) for s in config.STOCKS)); _store_candles(conn, rows); drop_backup_bars(conn, rows); warmed_up(conn, {r[0] for r in rows}); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
+            rows = alpaca_candles(config.STOCKS, days=max(fetch_days(conn, s, "alpaca-iex", 40) for s in config.STOCKS)); _store_candles(conn, rows); drop_backup_bars(conn, rows); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
         except Exception as e:
             db.err(conn, "alpaca-bars", e)
     if not stock_done:
