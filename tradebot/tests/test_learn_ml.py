@@ -1,6 +1,6 @@
 """ML meta-label challenger (Amendment 2). Synthetic data only: these test the machinery (no leakage, purge/embargo, calibration on unseen rows,
 guardrails, determinism, promotion boundaries), not any edge."""
-import json, sqlite3, time
+import json, os, sqlite3, time
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
@@ -28,7 +28,7 @@ def signal_ds(n=2400, seed=0, hold=2 * DAY, step=3 * 3600):
     d["t"] = START + np.arange(n) * step; d["closed_ts"] = d["t"] + hold
     p = 0.30 + 0.45 * (d["score"] > 60) - 1.0 * d["cost_r"]
     d["y"] = (rng.uniform(size=n) < p).astype(int); d["r"] = np.where(d["y"] == 1, 1.0, -1.0) + rng.normal(0, 0.1, n)
-    d["ret"] = d["r"]; d["symbol"] = "AAPL"; d["direction"] = "long"; d["asset_class"] = "stock"; d["stop_pct"] = 0.01; d["tgt_pct"] = 0.02; d["has_stop"] = True
+    d["ret"] = d["r"]; d["symbol"] = "AAPL"; d["direction"] = "long"; d["asset_class"] = "stock"; d["stop_pct"] = 0.01; d["tgt_pct"] = 0.02; d["has_stop"] = True; d["rr"] = 2.0
     d["month"] = pd.to_datetime(d["t"], unit="s", utc=True).dt.strftime("%Y-%m")
     return d
 
@@ -46,7 +46,7 @@ def add_idea(conn, i, strategy, version, r=1.0, created=1000, closed=2000, statu
                  (i, symbol, "stock", "long", 50, 100, 98, 104, 2, "h", "[]", "[]", "{}", version, created, 9999999999, created + 1, status, 100, closed, r, r, strategy, p_take, ml_kept))
 
 
-MODEL = {"model": "x", "calibrator": {"type": "const", "p": 0.5}, "threshold": 0.5, "version": "rules-v1.3-ml-20240101"}
+MODEL = {"model": "x", "calibrator": {"type": "const", "p": 0.5}, "margin": 0.0, "version": "rules-v1.3-ml-20240101"}
 
 
 # ---------- frozen design ----------
@@ -56,7 +56,7 @@ def test_pre_registered_model_features_and_grid_are_frozen():
     assert not any("news" in f or "headline" in f or "sentiment" in f for f in learn_ml.FEATURES)           # no news features until a later amendment
     P = learn_ml.LGB_PARAMS
     assert P["num_leaves"] <= 15 and P["min_data_in_leaf"] >= 50 and P["max_depth"] == 4 and P["feature_fraction"] == 0.7 and P["seed"] == 7 and P["num_threads"] == 1
-    assert learn_ml.MAX_TREES <= 300 and learn_ml.THRESHOLDS == [0.50, 0.55, 0.60] and learn_ml.EMBARGO_S == 7 * DAY
+    assert learn_ml.MAX_TREES <= 300 and learn_ml.MARGINS == [0.0, 0.05, 0.10] and learn_ml.EMBARGO_S == 7 * DAY
     assert [f for f, m in zip(learn_ml.FEATURES, P["monotone_constraints"]) if m] == ["cost_r"] and P["monotone_constraints"][learn_ml.FEATURES.index("cost_r")] == -1
     assert learn_ml.RULES_ML == {"min_oos_trades": 200, "min_diff_r": 0.05, "max_p": 0.025, "min_shadow_trades": 30}
     assert learn.RULES["max_p_a"] == 0.025                                                                    # param challenger rule (a) also uses the Bonferroni p
@@ -107,7 +107,7 @@ def test_calibration_and_threshold_use_only_rows_the_trees_never_saw():
     assert m["n_cal"] == len(sp["cal"]) and m["calibration"] == "isotonic" and m["cal_kept"] >= learn_ml.MIN_KEPT_CAL
     raw = learn_ml.raw_predict(m, sp["cal"])                                                                    # the stored calibrator is exactly the fit on the calibration block
     assert m["calibrator"] == learn_ml.fit_calibrator(raw, sp["cal"]["y"].values)
-    assert m["threshold"] in learn_ml.THRESHOLDS
+    assert m["margin"] in learn_ml.MARGINS
 
 
 def test_platt_is_used_below_500_calibration_rows_and_model_learns_the_signal_monotonically():
@@ -129,7 +129,7 @@ def test_too_little_data_trains_nothing():
 def test_fit_is_deterministic():
     ds = signal_ds(2000, seed=3)
     a, b = learn_ml.fit_model(ds), learn_ml.fit_model(ds)
-    assert a["model"] == b["model"] and a["calibrator"] == b["calibrator"] and a["threshold"] == b["threshold"] and a["importances"] == b["importances"]
+    assert a["model"] == b["model"] and a["calibrator"] == b["calibrator"] and a["margin"] == b["margin"] and a["importances"] == b["importances"]
 
 
 # ---------- retrain: leakage, determinism ----------
@@ -184,12 +184,12 @@ def test_shadow_cycle_applies_guardrails_after_the_model(tmp_path):
     conn = db.connect(":memory:"); now = ts(2025, 5, 5, 15)
     syms = ["AAPL", "NVDA", "MSFT", "TSLA", "AMZN", "META", "AMD", "GOOGL"]
     scored = [(fake_idea(s, "long", 90 - k, 0.05, now), 0.99) for k, s in enumerate(syms)] + [(fake_idea("QQQQ", "long", 5, 0.30, now), 0.99), (fake_idea("LOWP", "long", 1, 0.05, now), 0.1)]
-    n = learn_ml.shadow_cycle(conn, now, {**MODEL, "threshold": 0.5}, config.STRAT_ML, "rules-v1.3-ml-x", scored=scored)
+    n = learn_ml.shadow_cycle(conn, now, {**MODEL, "margin": 0.0}, config.STRAT_ML, "rules-v1.3-ml-x", scored=scored)
     assert n["candidates"] == 10 and n["kept"] == 5 and n["blocked"] == {"daily cap": 3, "cost gate": 1}
     rows = {r["symbol"]: r for r in conn.execute("SELECT symbol, strategy, p_take, ml_kept FROM ideas WHERE strategy=?", (config.STRAT_ML_ALL,))}
     assert rows["AAPL"]["ml_kept"] == 1 and rows["GOOGL"]["ml_kept"] == 0 and rows["LOWP"]["ml_kept"] == 0 and rows["QQQQ"]["ml_kept"] == 0 and rows["AAPL"]["p_take"] == 0.99
     assert conn.execute("SELECT COUNT(*) c FROM ideas WHERE strategy=?", (config.STRAT_ML,)).fetchone()["c"] == 5
-    again = learn_ml.shadow_cycle(conn, now + 60, {**MODEL, "threshold": 0.5}, config.STRAT_ML, "rules-v1.3-ml-x", scored=scored)
+    again = learn_ml.shadow_cycle(conn, now + 60, {**MODEL, "margin": 0.0}, config.STRAT_ML, "rules-v1.3-ml-x", scored=scored)
     assert again["kept"] == 0                                                    # deduped, and the day is already full
 
 
@@ -197,7 +197,7 @@ def test_shadow_kill_switch_stops_the_model_and_is_logged():
     conn = db.connect(":memory:"); now = ts(2025, 5, 5, 15)
     for k in range(20):
         add_idea(conn, f"k{k}", config.STRAT_ML, "rules-v1.3-ml-x", r=-1.0, created=now - 20 * DAY + k, closed=now - 10 * DAY + k)
-    n = learn_ml.shadow_cycle(conn, now, {**MODEL, "threshold": 0.5}, config.STRAT_ML, "rules-v1.3-ml-x", scored=[(fake_idea("NVDA", "long", 90, 0.05, now), 0.99)])
+    n = learn_ml.shadow_cycle(conn, now, {**MODEL, "margin": 0.0}, config.STRAT_ML, "rules-v1.3-ml-x", scored=[(fake_idea("NVDA", "long", 90, 0.05, now), 0.99)])
     assert n["kept"] == 0 and n["blocked"] == {"kill switch": 1}
     assert learn._meta_get(conn, "ml_kill")["avgR"] == -1.0 and any("kill switch" in e["event"] for e in learn._meta_get(conn, "ml_events"))
     assert learn_ml.run_strategies_ml(conn, now) == {"candidates": 0, "kept": 0, "blocked": {}}                  # no active challenger_ml
@@ -232,8 +232,8 @@ def test_a_filter_that_only_loses_less_is_not_promoted():
 
 
 def fake_res(**over):
-    res = {"status": "ok", "kind": "ml", "cutoff": CUT, "data_hash": "h", "data_asof": {}, "params": {"kind": "ml", "version": "rules-v1.3-ml-20251228", "threshold": 0.55},
-           "model": {"version": "rules-v1.3-ml-20251228", "threshold": 0.55, "usable": True},
+    res = {"status": "ok", "kind": "ml", "cutoff": CUT, "data_hash": "h", "data_asof": {}, "params": {"kind": "ml", "version": "rules-v1.3-ml-20251228", "margin": 0.10},
+           "model": {"version": "rules-v1.3-ml-20251228", "margin": 0.10, "usable": True},
            "oos": {"kept": {"trades": 260, "avg_R": 0.12}, "base": {"trades": 900, "avg_R": 0.0}, "skipped": {"trades": 640}, "diff": 0.12, "p_paired": 0.01, "p_abs": 0.01,
                    "random": {"random_avg_R": 0.0, "random_p95": 0.05, "p_value": 0.01}}}
     res.update(over)
@@ -266,7 +266,7 @@ def test_promotion_makes_the_ml_filter_champion_and_the_dashboard_says_so(tmp_pa
     assert d["promoted"] and d["championAfter"]["version"] == "rules-v1.4-ml" and d["championAfter"]["description"] == "Price rules + ML filter"
     assert learn.champion_at(conn, CUT + 86399)["version"] == config.SETUP_1H.model_version                      # live Monday 00:00 UTC, not before
     new = learn.champion_at(conn, CUT + 86400)
-    assert new["kind"] == "ml" and new["threshold"] == 0.55 and new["model_version"] == "rules-v1.3-ml-20251228" and new["params"]["use_news"] is False
+    assert new["kind"] == "ml" and new["margin"] == 0.10 and new["model_version"] == "rules-v1.3-ml-20251228" and new["params"]["use_news"] is False
     info = learn.champion_info(conn, CUT + 2 * 86400)
     assert info["kind"] == "ml" and info["label"] == "Price rules + ML filter" and "News is not used" in info["description"]
     sh = json.loads(conn.execute("SELECT value FROM meta WHERE key='shadows'").fetchone()["value"])
@@ -323,16 +323,16 @@ def test_run_cutoff_stores_the_model_and_activates_the_shadow():
     assert stored and stored["features_hash"] == learn_ml.FEATURES_HASH and stored["version"] == "rules-v1.3-ml-20251228"
     assert "_final" not in m and "model" not in json.dumps(m.get("model", {})).replace('"model"', "")             # model text lives in ml_models, not in the run metrics
     ch = learn._meta_get(conn, "challenger_ml")
-    assert (ch is None) == (stored["threshold"] is None)
+    assert (ch is None) == (stored["margin"] is None)
 
 
 # ---------- ML champion in the live cycle ----------
 def _champion_ml(conn):
     conn.execute("INSERT INTO ml_models(cutoff,version,features_hash,data_hash,threshold,model,calibrator,meta,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                 (CUT, "rules-v1.3-ml-20251228", learn_ml.FEATURES_HASH, "h", 0.55, "m", json.dumps({"type": "const", "p": 0.5}), "{}", CUT))
+                 (CUT, "rules-v1.3-ml-20251228", learn_ml.FEATURES_HASH, "h", 0.10, "m", json.dumps({"type": "const", "p": 0.5}), "{}", CUT))
     h = learn.champion_history(conn)
     h.append({"version": "rules-v1.4-ml", "kind": "ml", "params": {**config.CHAMPION_V13, "news_w": 0.0, "use_news": False}, "model_version": "rules-v1.3-ml-20251228",
-              "model_cutoff": CUT, "threshold": 0.55, "from_ts": CUT + 86400})
+              "model_cutoff": CUT, "margin": 0.10, "from_ts": CUT + 86400})
     learn._meta_set(conn, "champion_history", h); conn.commit()
 
 
@@ -411,21 +411,122 @@ def test_card_reports_excluded_months_and_the_report_is_written(tmp_path):
     assert a["evidence"]["excludedMonths"] == 3 and a["evidence"]["trainedMonths"] == 9
 
 
-def test_platt_fit_is_the_exact_optimum_of_the_sklearn_objective():
-    rng = np.random.default_rng(1); z = rng.normal(0, 1.2, 400); y = (rng.random(400) < 1 / (1 + np.exp(-(1.7 * z - 0.4)))).astype(float)
-    a, b = learn_ml.fit_platt(z, y); p = 1 / (1 + np.exp(-(a * z + b)))
-    assert abs(a + np.sum((p - y) * z)) < 1e-6 and abs(np.sum(p - y)) < 1e-6        # gradient of 0.5*a^2 + log loss is zero; the objective is convex
-    assert 1.2 < a < 2.2 and -0.8 < b < 0.0
+# ---------- Amendment 3: decision rule, lift table ----------
+def test_take_rule_is_expected_r_positive_per_candidate():
+    # p * RR - (1 - p) - costR > m  <=>  p > (1 + costR + m) / (1 + RR)
+    thr = (1 + 0.05 + 0.10) / (1 + 2.0)
+    assert not learn_ml.take_mask(thr, 0.05, 2.0, 0.10) and learn_ml.take_mask(thr + 1e-9, 0.05, 2.0, 0.10)          # strictly greater
+    p = np.array([0.30, 0.50])
+    assert learn_ml.take_mask(p, 0.05, 2.0, 0.0).tolist() == [False, True]
+    assert learn_ml.take_mask(0.5, [0.05, 0.60], [2.0, 2.0], 0.0).tolist() == [True, False]                          # a costlier candidate needs a higher p
+    assert learn_ml.take_mask(0.5, 0.05, [1.0, 3.0], 0.0).tolist() == [False, True]                                  # a bigger payoff needs a lower p
+    assert not learn_ml.take_mask(0.99, 1.5, 1.0, 0.0)                                                                # threshold >= 1: never take
+    for m in learn_ml.MARGINS:                                                                                         # EV identity
+        t = (1 + 0.05 + m) / 3.0
+        assert abs((t * 2.0 - (1 - t) - 0.05) - m) < 1e-12
 
 
-def test_training_uses_the_long_history_then_the_live_bars_and_never_past_the_cutoff(tmp_path, monkeypatch):
-    H = 3600; t0 = CUT - 400 * H
-    def put(path, lo, hi, px):
-        c = db.connect(str(path))
-        c.executemany("INSERT INTO candles(symbol,timeframe,ts,open,high,low,close,volume) VALUES('BTC-USD','1h',?,?,?,?,?,1)", [(t0 + i * H, px, px, px, px) for i in range(lo, hi)]); c.commit(); return c
-    put(tmp_path / "h.db", 0, 250, 10.0).close(); live = put(tmp_path / "l.db", 200, 500, 20.0)
-    monkeypatch.setattr(config, "HISTORY_DB", str(tmp_path / "none.db")); assert len(learn_ml.load_bars(live, CUT, 3000)["BTC-USD"]) == 200
-    monkeypatch.setattr(config, "HISTORY_DB", str(tmp_path / "h.db"))
-    d = learn_ml.load_bars(live, CUT, 3000)["BTC-USD"]
-    assert len(d) == 400 and d["ts"].is_monotonic_increasing and d["ts"].is_unique and d["ts"].iloc[-1] + H <= CUT
-    assert (d["close"].values[:250] == 10).all() and (d["close"].values[250:] == 20).all()
+def test_margin_is_chosen_on_the_calibration_block_with_the_per_candidate_rule():
+    ds = signal_ds(3000, hold=3 * DAY)
+    m = learn_ml.fit_model(ds)
+    cal = ds.loc[m["_split"]["cal"]]
+    p = learn_ml.predict(m, cal)
+    avg = {g: cal["r"].values[learn_ml.take_mask(p, cal["cost_r"].values, cal["rr"].values, g)].mean() for g in learn_ml.MARGINS
+           if learn_ml.take_mask(p, cal["cost_r"].values, cal["rr"].values, g).sum() >= learn_ml.MIN_KEPT_CAL}
+    assert m["margin"] == max(avg, key=lambda g: (avg[g], -g)) and abs(m["cal_kept_avg_r"] - round(avg[m["margin"]], 4)) < 1e-9
+
+
+def test_lift_table_says_when_the_model_has_no_ranking_skill():
+    rng = np.random.default_rng(0); p = rng.uniform(size=3000)
+    skill = learn_ml.lift_table(p, (p - 0.5) * 2 + rng.normal(0, 1, 3000), p > 0.5)
+    assert skill["rankingSkill"] and skill["spearman"] >= 0.7 and len(skill["deciles"]) == 10 and sum(x["n"] for x in skill["deciles"]) == 3000
+    assert skill["deciles"][-1]["meanP"] > skill["deciles"][0]["meanP"]
+    none = learn_ml.lift_table(p, rng.normal(0, 1, 3000), rng.uniform(size=3000) > 0.5)
+    assert not none["rankingSkill"] and none["verdict"] == "model has no ranking skill"
+    inverted = learn_ml.lift_table(p, -(p - 0.5) * 2 + rng.normal(0, 1, 3000), p > 0.5)
+    assert inverted["verdict"] == "model has no ranking skill"                                                         # anti-lift is not skill either
+    assert "too few" in learn_ml.lift_table(p[:50], p[:50], p[:50] > 0.5)["verdict"]
+
+
+def test_lift_table_is_in_the_report_and_on_the_card(tmp_path):
+    conn = db.connect(":memory:")
+    lift = learn_ml.lift_table(np.linspace(0, 1, 500), np.zeros(500), np.zeros(500))
+    res = fake_res(); res["oos"]["lift"] = lift; res.update(cutoff=CUT, status="ok", log=[], data_hash="h", features_hash=learn_ml.FEATURES_HASH)
+    learn_ml.write_report(res, str(tmp_path / "ml.md")); txt = (tmp_path / "ml.md").read_text()
+    assert "model has no ranking skill" in txt and "| decile of calibrated p |" in txt and "Spearman" in txt
+    learn_ml.run_cutoff(conn, CUT, now=CUT + 1, retrain_fn=lambda c, cut, **k: res)
+    assert learn_ml.analytics_block(conn)["oos"]["lift"]["verdict"] == "model has no ranking skill"
+    real = learn_ml.retrain(synth(), CUT, start_ts=START)
+    assert real["oos"]["lift"]["verdict"] and "deciles" in real["oos"]["lift"]
+
+
+# ---------- calibration cross-check against scikit-learn (own implementation is used at run time) ----------
+def test_own_isotonic_and_platt_match_scikit_learn():
+    sk = pytest.importorskip("sklearn.isotonic", exc_type=ImportError)
+    rng = np.random.default_rng(42)
+    for n, ties in ((900, True), (700, False), (2500, True)):
+        raw = rng.uniform(0.05, 0.95, n); raw = np.round(raw, 2) if ties else raw
+        y = (rng.uniform(size=n) < 0.2 + 0.6 * raw).astype(int)
+        cal = learn_ml.fit_calibrator(raw, y) if n >= learn_ml.ISO_MIN else None
+        assert cal["type"] == "isotonic"
+        ref = sk.IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0).fit(raw, y)
+        grid = np.concatenate([np.linspace(0, 1, 2001), raw])
+        assert np.abs(learn_ml.apply_calibrator(cal, grid) - ref.predict(grid)).max() < 1e-9
+        out = learn_ml.apply_calibrator(cal, grid)
+        assert (np.diff(learn_ml.apply_calibrator(cal, np.sort(grid))) >= -1e-12).all() and out.min() >= 0 and out.max() <= 1
+    lm = pytest.importorskip("sklearn.linear_model", exc_type=ImportError)                                            # Windows can block one of its files: the isotonic part above still runs
+    for n in (150, 400):
+        raw = rng.uniform(0.2, 0.8, n); y = (rng.uniform(size=n) < 0.1 + 0.8 * raw).astype(int)
+        a, b = learn_ml._platt(learn_ml._logit(raw), y)
+        cal = {"type": "platt", "a": a, "b": b}
+        ref = lm.LogisticRegression(max_iter=1000).fit(learn_ml._logit(raw).reshape(-1, 1), y)
+        grid = np.linspace(0.02, 0.98, 500)
+        want = ref.predict_proba(learn_ml._logit(grid).reshape(-1, 1))[:, 1]
+        assert np.abs(learn_ml.apply_calibrator(cal, grid) - want).max() < 1e-4
+        assert learn_ml.fit_calibrator(raw, y)["type"] == "platt"                                                    # < 500 rows: Platt
+    assert learn_ml.fit_calibrator(np.array([0.2, 0.4, 0.6]), np.array([1, 1, 1])) == {"type": "const", "p": 1.0}
+
+
+def test_isotonic_handles_edge_cases_without_scikit_learn():
+    xs, ys = learn_ml._pav(np.array([0.1, 0.2, 0.3, 0.4]), np.array([1, 0, 1, 0]))
+    assert ys.tolist() == [0.5, 0.5, 0.5, 0.5] and xs.tolist() == [0.1, 0.2, 0.3, 0.4]
+    xs, ys = learn_ml._pav(np.array([0.3, 0.1, 0.2, 0.2]), np.array([1, 0, 0, 1]))                                      # unsorted input, tied x pooled first
+    assert xs.tolist() == [0.1, 0.2, 0.3] and ys.tolist() == [0.0, 0.5, 1.0]
+
+
+# ---------- history: retrain on backtest.db + live, deduped ----------
+def _file_copy(src, path, keep_lo=None, keep_hi=None):
+    dst = sqlite3.connect(path); src.backup(dst)
+    if keep_lo is not None:
+        dst.execute("DELETE FROM candles WHERE ts<?", (keep_lo,)); dst.execute("DELETE FROM news WHERE published_at<?", (keep_lo,))
+    if keep_hi is not None:
+        dst.execute("DELETE FROM candles WHERE ts>=?", (keep_hi,)); dst.execute("DELETE FROM news WHERE published_at>=?", (keep_hi,))
+    dst.commit(); dst.close()
+
+
+def test_retrain_merges_backtest_history_with_live_and_dedupes_by_key(tmp_path, monkeypatch):
+    full = synth(months=14)
+    t0, t1 = ts(2024, 8, 1), ts(2024, 10, 1)
+    live_p, hist_p = str(tmp_path / "setocx.db"), str(tmp_path / "backtest.db")
+    _file_copy(full, live_p, keep_lo=t0)                       # live DB: recent part only
+    _file_copy(full, hist_p, keep_hi=t1)                       # backtest.db: older part, overlapping the live one between Aug and Oct
+    live = db.connect(live_p)
+    cut = ts(2025, 2, 23)
+    KWH = dict(window_months=14, min_tune_months=3, min_trades=5)
+    assert learn.history_paths(live) == [hist_p]               # sibling backtest.db is picked up by default
+    merged = learn.retrain(live, cut, **KWH)
+    ref = learn.retrain(full, cut, **KWH)
+    alone = learn.retrain(live, cut, history=[], **KWH)
+    assert merged["data_hash"] == ref["data_hash"] and merged["params"] == ref["params"] and merged["oos"] == ref["oos"]    # same data as the full DB, overlap deduped
+    assert merged["data_asof"]["history"] == ["backtest.db"] and alone["data_hash"] != merged["data_hash"] and len(alone.get("months", [])) < len(merged["months"])
+    bars, news = learn.load_before(live, cut, 600)
+    f_bars, f_news = learn.load_before(full, cut, 600)
+    for s in f_bars:
+        assert bars[s]["ts"].is_unique and bars[s]["ts"].tolist() == f_bars[s]["ts"].tolist()
+        assert [x[2] for x in news[s]] == [x[2] for x in f_news[s]] and len({x[2] for x in news[s]}) == len(news[s])
+    # the ML challenger reads the same merged history
+    assert learn_ml.retrain(live, cut, start_ts=START)["data_hash"] == learn_ml.retrain(full, cut, start_ts=START)["data_hash"]
+    # explicit env override, and the live DB is never listed as its own history
+    monkeypatch.setenv("TRADEBOT_HISTORY_DB", hist_p + os.pathsep + live_p + os.pathsep + str(tmp_path / "missing.db"))
+    assert learn.history_paths(live) == [hist_p]
+    assert learn.history_paths(db.connect(":memory:")) == [hist_p, live_p]

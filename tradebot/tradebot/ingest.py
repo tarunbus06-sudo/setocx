@@ -205,6 +205,16 @@ def _store_news(conn, rows):
         n += cur.rowcount
     return n
 
+# Yahoo bars start at :30 and Alpaca bars at :00, with very different volumes. Kept side by side they make one wrong series
+# (two bars per hour), so a symbol may have Yahoo bars only where Alpaca has none.
+def drop_backup_bars(conn, rows):
+    for sym in {r[0] for r in rows}:
+        conn.execute("DELETE FROM candles WHERE symbol=? AND timeframe=? AND source='yahoo'", (sym, config.TIMEFRAME))
+
+def after_main_source(conn, sym, rows):
+    last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source='alpaca-iex'", (sym, config.TIMEFRAME)).fetchone()[0]
+    return rows if last is None else [r for r in rows if r[2] >= last + 3600]
+
 def run_ingest(conn):
     n_c = n_n = 0
     for sym in config.CRYPTO:
@@ -216,13 +226,13 @@ def run_ingest(conn):
     stock_done = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
         try:
-            rows = alpaca_candles(config.STOCKS); _store_candles(conn, rows); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
+            rows = alpaca_candles(config.STOCKS); _store_candles(conn, rows); drop_backup_bars(conn, rows); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
         except Exception as e:
             db.err(conn, "alpaca-bars", e)
     if not stock_done:
         for sym in config.STOCKS:
             try:
-                rows = yahoo_candles(sym); _store_candles(conn, rows); db.ok(conn, "yahoo-bars"); n_c += len(rows)
+                rows = after_main_source(conn, sym, yahoo_candles(sym)); _store_candles(conn, rows); db.ok(conn, "yahoo-bars"); n_c += len(rows)
             except Exception as e:
                 db.err(conn, "yahoo-bars", e)
     news_ok = False

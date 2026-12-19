@@ -227,3 +227,20 @@ def test_finnhub_rate_limit_backoff_and_parse(monkeypatch):
     monkeypatch.setattr(config, "FINNHUB_API_KEY", "k")
     out = ingest.finnhub_company_news("AAPL", datetime(2024, 1, 1, tzinfo=timezone.utc), datetime(2024, 1, 5, tzinfo=timezone.utc))
     assert calls["n"] == 2 and len(out) == 1 and out[0]["symbols"] == ["AAPL"] and out[0]["published_at"] == 1700000000
+
+
+def test_backup_stock_bars_never_interleave_with_the_main_source(monkeypatch):
+    """Yahoo hours start at :30, Alpaca hours at :00. Side by side they would make two bars per hour and break every moving average."""
+    conn = db.connect(":memory:"); t0 = 1_766_000_400 // 3600 * 3600
+    bar = lambda ts, src: ingest._row("AAPL", ts, 10, 11, 9, 10, 100, src)
+    get = lambda: [(r["ts"], r["source"]) for r in conn.execute("SELECT ts, source FROM candles WHERE symbol='AAPL' ORDER BY ts")]
+    monkeypatch.setattr(config, "STOCKS", ["AAPL"]); monkeypatch.setattr(config, "CRYPTO", []); monkeypatch.setattr(config, "GENERAL_RSS", [])
+    for n in ("alpaca_news", "yahoo_rss_news"): monkeypatch.setattr(ingest, n, lambda *a: [])
+    monkeypatch.setattr(ingest, "refresh_earnings", lambda *a: None); monkeypatch.setattr(config, "FINNHUB_API_KEY", "")
+    yahoo = [bar(t0 + 1800 + i * 3600, "yahoo") for i in range(6)]; monkeypatch.setattr(ingest, "yahoo_candles", lambda s: yahoo)
+    monkeypatch.setattr(config, "ALPACA_KEY_ID", ""); ingest.run_ingest(conn); assert len(get()) == 6                      # no Alpaca key yet: Yahoo only
+    monkeypatch.setattr(config, "ALPACA_KEY_ID", "k"); monkeypatch.setattr(config, "ALPACA_SECRET_KEY", "s")
+    monkeypatch.setattr(ingest, "alpaca_candles", lambda s: [bar(t0 + i * 3600, "alpaca-iex") for i in range(3)])
+    ingest.run_ingest(conn); assert get() == [(t0 + i * 3600, "alpaca-iex") for i in range(3)]                              # Alpaca works: one clean series
+    monkeypatch.setattr(ingest, "alpaca_candles", lambda s: 1 / 0)
+    ingest.run_ingest(conn); assert get()[3:] == [(t0 + 1800 + i * 3600, "yahoo") for i in range(3, 6)]                     # outage: Yahoo continues after the last Alpaca bar

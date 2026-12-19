@@ -1,5 +1,5 @@
 """Builds the one FastAPI app: engine API + desktop routes + the UI files. Binds to 127.0.0.1 only."""
-import json
+import json, os
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -12,7 +12,7 @@ def build_app():
     from . import review
     learn.set_opus_provider(review.opus_confirmed_ids)          # Opus-confirmed subset of the stop-rule record is joined here, in the desktop layer
     config.DB_PATH = str(paths.data_dir() / "setocx.db")
-    config.HISTORY_DB = str(paths.data_dir() / "backtest_v2.db")   # long price history for the weekly ML training, if it was downloaded
+    os.environ["TRADEBOT_HISTORY_DB"] = str(paths.data_dir() / "backtest_v2.db")   # long price history for the weekly learning, if it was downloaded
     store.conn().close()
     try:
         keystore.apply_to_engine()

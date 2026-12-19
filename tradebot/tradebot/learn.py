@@ -90,10 +90,35 @@ def due_cutoffs(conn, now):
     return [c for c in range(last + WEEK, latest + 1, WEEK)]
 
 # ---------------- retrain (data strictly before the cutoff) ----------------
-def load_before(conn, cutoff, window_days, setup=None):
-    """Bars whose candle COMPLETED by the cutoff, news published before it. Nothing at or after C is ever returned."""
+def history_paths(conn):
+    """Extra DBs holding backtest history (the live DB only has recent data). TRADEBOT_HISTORY_DB (os.pathsep-separated) or, by default,
+    backtest.db next to the live DB. The live DB itself is never listed twice."""
+    live = next((r["file"] for r in conn.execute("PRAGMA database_list") if r["name"] == "main"), "")
+    env = os.getenv("TRADEBOT_HISTORY_DB")
+    paths = [x for x in env.split(os.pathsep) if x] if env else ([os.path.join(os.path.dirname(os.path.abspath(live)), "backtest.db")] if live else [])
+    return [x for x in paths if os.path.exists(x) and not (live and os.path.realpath(x) == os.path.realpath(live))]
+
+def merge_history(bars, news, paths, setup):
+    """Add candles and news from history DBs, deduped by key: candles by (symbol, ts), news by id. The live DB wins a conflict."""
+    import pathlib, sqlite3
+    for path in paths:
+        h = sqlite3.connect(pathlib.Path(path).resolve().as_uri() + "?mode=ro", uri=True); h.row_factory = sqlite3.Row
+        try:
+            hb, hn = bt.load_db(h, setup)
+        finally:
+            h.close()
+        for sym, df in hb.items():
+            bars[sym] = df if sym not in bars else pd.concat([bars[sym], df]).drop_duplicates("ts", keep="first").sort_values("ts").reset_index(drop=True)
+            byid = {x[2]: x for x in news.get(sym, []) + hn.get(sym, [])}
+            news[sym] = sorted(byid.values(), key=lambda x: x[0])
+    return bars, news
+
+def load_before(conn, cutoff, window_days, setup=None, history=None):
+    """Bars whose candle COMPLETED by the cutoff, news published before it. Nothing at or after C is ever returned.
+    History DBs (backtest.db) are merged in first, so retraining sees years of data, not only the live DB's recent weeks."""
     setup = setup or config.SETUP_1H
     bars, news = bt.load_db(conn, setup)
+    bars, news = merge_history(bars, news, history_paths(conn) if history is None else history, setup)
     lo = cutoff - (window_days + 90) * 86400                      # +90d warm-up for the daily ATR / SMA features
     out = {}
     for s, df in bars.items():
@@ -152,15 +177,16 @@ def expanding_walk_forward(tb, months, min_tune_months, min_trades, base_key):
     hk, hfb = pick(months)
     return oos, log, hk, hfb
 
-def retrain(conn, cutoff, champion=None, window_months=WINDOW_MONTHS, min_tune_months=MIN_TUNE_MONTHS, min_trades=MIN_TUNE_TRADES, seed=None):
+def retrain(conn, cutoff, champion=None, window_months=WINDOW_MONTHS, min_tune_months=MIN_TUNE_MONTHS, min_trades=MIN_TUNE_TRADES, seed=None, history=None):
     """Re-learn the challenger on data < cutoff. Returns a result dict (status 'ok' | 'insufficient_data'); never reads anything >= cutoff."""
     champion = champion or champion_at(conn, cutoff)
     cparams = champion["params"]; ckey = pkey(cparams)
     if champion.get("kind") == "ml":                            # the param grid is defined on the news+price stream; it is paused while the ML filter is champion
         return {"status": "paused", "cutoff": cutoff, "params": None, "data_hash": None, "data_asof": {}, "oos": {"challenger": {"trades": 0}, "champion": {"trades": 0}}}
     window_days = int(window_months * 30.4375)
-    bars, news = load_before(conn, cutoff, window_days)
-    dh, asof = data_fingerprint(bars, news)
+    hist = history_paths(conn) if history is None else history
+    bars, news = load_before(conn, cutoff, window_days, history=hist)
+    dh, asof = data_fingerprint(bars, news); asof["history"] = [os.path.basename(x) for x in hist]
     res = {"status": "insufficient_data", "cutoff": cutoff, "data_hash": dh, "data_asof": asof, "champion": {"version": champion["version"], "params": cparams},
            "window_months": window_months, "min_tune_months": min_tune_months, "min_tune_trades": min_trades, "grid_size": 0, "params": None,
            "oos": {"challenger": {"trades": 0}, "champion": {"trades": 0}}}
@@ -379,7 +405,7 @@ def run_strategies(conn, now=None):
         champ = revert_if_killed(conn, champ, now)
     if champ.get("kind") == "ml":
         model = learn_ml.load_model(conn, version=champ["model_version"])
-        model = {**model, "threshold": champ["threshold"]}                       # the champion's threshold is frozen with the model
+        model = {**model, "margin": champ["margin"]}                              # the champion's margin is frozen with the model
         scored, watch = learn_ml.score_candidates(conn, now, model)
         n = {"champion": 0, "all_candidates": len(ranker.save(conn, [i for i, _ in scored], strategy=config.STRAT_ALL)), "challenger": 0}
         n["champion"] = learn_ml.shadow_cycle(conn, now, model, config.STRAT_CHAMPION, champ["version"], scored=scored, like="rules-v1.4-ml%")["kept"]

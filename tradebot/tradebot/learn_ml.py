@@ -7,11 +7,11 @@ until a later amendment. Validation is an expanding walk-forward from 2020 with 
 Interpretation choices (flagged to the Opus lead):
   * Features are direction-adjusted (trend, mom, MA distances, returns and the regime flag are multiplied by +1 long / -1 short, regime flipped for shorts).
   * Min 12 months of training data before the first test month. Inside a training window the rows are split in time order 60/20/20 into
-    fit / early-stopping validation / calibration, each purged and embargoed against the next block. The threshold is picked on the calibration block.
+    fit / early-stopping validation / calibration, each purged and embargoed against the next block. The margin m is picked on the calibration block.
   * Months where the model could not be trained (too few rows) are excluded from the OOS record and the base, like fallback months in Amendment 1.
   * Rule (c) uses the cumulative forward record of ALL weekly ml-challenger models (process level), versus the unfiltered price-only base on the same window.
 """
-import hashlib, json, time
+import hashlib, json, os, time
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
@@ -23,7 +23,7 @@ MONOTONE = [-1 if f == "cost_r" else 0 for f in FEATURES]                 # cost
 LGB_PARAMS = dict(objective="binary", metric="binary_logloss", num_leaves=15, min_data_in_leaf=50, max_depth=4, feature_fraction=0.7, learning_rate=0.05,
                   seed=7, deterministic=True, force_row_wise=True, num_threads=1, verbose=-1, monotone_constraints=MONOTONE, feature_pre_filter=False)
 MAX_TREES, EARLY_STOP = 300, 30
-THRESHOLDS = [0.50, 0.55, 0.60]
+MARGINS = [0.0, 0.05, 0.10]                 # Amendment 3: take a candidate if p > (1 + costR + m) / (1 + RR); m chosen in the tune window only
 EMBARGO_S = 7 * 86400                       # 5 trading days
 MIN_TRAIN_MONTHS = 12
 MIN_FIT, MIN_VAL, MIN_CAL, MIN_KEPT_CAL, ISO_MIN = 200, 30, 60, 30, 500
@@ -32,6 +32,11 @@ ML_START = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp())
 CAND_VERSION = "rules-v1.3-pricebase"       # model-independent version tag of the unfiltered price-only base stream
 ML_VERSION_PREFIX = "rules-v1.3-ml-"
 CHAMPION_ML_VERSION = "rules-v1.4-ml"
+def take_mask(p, cost_r, rr, m):
+    """Amendment 3 decision rule, per candidate: p*RR - (1-p) - costR > m  <=>  p > (1 + costR + m) / (1 + RR)."""
+    p, cost_r, rr = (np.asarray(x, dtype=float) for x in (p, cost_r, rr))
+    return p > (1 + cost_r + m) / (1 + rr)
+
 RULES_ML = {"min_oos_trades": 200, "min_diff_r": 0.05, "max_p": 0.025, "min_shadow_trades": 30}
 
 def feature_hash_ok():
@@ -116,7 +121,8 @@ def build_dataset(bars, setup=None):
         m = mlf[x["symbol"]]; i = m["_pos"][int(f["bar_ts"])]
         row = candidate_row(idea, f, {k: m[k][i] for k in ("dist_ma20", "dist_ma50", "ret_5d", "ret_20d", "vol_z", "hour", "dow", "regime")}, x["asset_class"] == "crypto")
         recs.append({**row, "t": x["t"], "closed_ts": x["closed_ts"], "r": x["r"], "ret": x["ret"], "y": 1 if x["r"] > 0 else 0, "month": x["month"], "symbol": x["symbol"],
-                     "asset_class": x["asset_class"], "direction": x["direction"], "stop_pct": x["stop_pct"], "tgt_pct": x["tgt_pct"], "has_stop": True})
+                     "asset_class": x["asset_class"], "direction": x["direction"], "stop_pct": x["stop_pct"], "tgt_pct": x["tgt_pct"], "has_stop": True,
+                     "rr": idea["risk_reward"]})
     df = pd.DataFrame(recs)
     return df.sort_values(["t", "symbol"]).reset_index(drop=True) if len(df) else df
 
@@ -138,35 +144,42 @@ def _logit(p):
     p = np.clip(p, 1e-6, 1 - 1e-6)
     return np.log(p / (1 - p))
 
+def _pav(x, y):
+    """Isotonic regression (non-decreasing) by pool-adjacent-violators on points grouped by equal x. Returns (xs, ys) for linear interpolation."""
+    order = np.argsort(x, kind="stable"); x = np.asarray(x, float)[order]; y = np.asarray(y, float)[order]
+    ux, inv = np.unique(x, return_inverse=True)
+    w = np.bincount(inv).astype(float); m = np.bincount(inv, weights=y) / w
+    vals, wts, cnt = [], [], []
+    for mi, wi in zip(m, w):
+        vals.append(mi); wts.append(wi); cnt.append(1)
+        while len(vals) > 1 and vals[-2] > vals[-1]:
+            v = (vals[-2] * wts[-2] + vals[-1] * wts[-1]) / (wts[-2] + wts[-1])
+            wts[-2] += wts[-1]; cnt[-2] += cnt[-1]; vals[-2] = v
+            vals.pop(); wts.pop(); cnt.pop()
+    return ux, np.repeat(vals, cnt)
+
+def _platt(z, y, iters=100):
+    """Logistic regression of y on z with an L2 penalty on the slope only (C = 1, intercept free): the same objective as scikit-learn's default."""
+    z = np.asarray(z, float); y = np.asarray(y, float); a = b = 0.0
+    for _ in range(iters):
+        p = 1 / (1 + np.exp(-(a * z + b))); w = p * (1 - p)
+        g = np.array([a + ((p - y) * z).sum(), (p - y).sum()])
+        H = np.array([[1 + (w * z * z).sum(), (w * z).sum()], [(w * z).sum(), w.sum()]])
+        step = np.linalg.solve(H, g); a -= step[0]; b -= step[1]
+        if np.abs(step).max() < 1e-13:
+            break
+    return float(a), float(b)
+
 def fit_calibrator(raw, y):
-    y = np.asarray(y)
+    """Own implementation (no scikit-learn at run time); tests cross-check it against scikit-learn's IsotonicRegression and LogisticRegression."""
+    y = np.asarray(y); raw = np.asarray(raw, float)
     if len(set(y.tolist())) < 2:
         return {"type": "const", "p": float(y.mean()) if len(y) else 0.5}
     if len(raw) >= ISO_MIN:
-        from sklearn.isotonic import IsotonicRegression
-        iso = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0).fit(raw, y)
-        return {"type": "isotonic", "x": iso.X_thresholds_.tolist(), "y": iso.y_thresholds_.tolist()}
-    a, b = fit_platt(_logit(np.asarray(raw, dtype=float)), y.astype(float))
+        xs, ys = _pav(raw, y)
+        return {"type": "isotonic", "x": xs.tolist(), "y": ys.tolist()}
+    a, b = _platt(_logit(raw), y)
     return {"type": "platt", "a": a, "b": b}
-
-def fit_platt(z, y, iters=100):
-    """Logistic regression of y on z by Newton's method. Same objective as scikit-learn's default LogisticRegression (C=1: 0.5*a^2 + log loss,
-    intercept not penalised). Written out here because Windows Application Control can block one of scikit-learn's files."""
-    w = np.zeros(2)
-    def loss(w):
-        m = w[0] * z + w[1]
-        return 0.5 * w[0] ** 2 + float(np.sum(np.logaddexp(0, m) - y * m))
-    for _ in range(iters):
-        p = 1 / (1 + np.exp(-(w[0] * z + w[1]))); s = p * (1 - p)
-        g = np.array([w[0] + np.sum((p - y) * z), np.sum(p - y)])
-        if np.abs(g).max() < 1e-9:
-            break
-        H = np.array([[1 + np.sum(s * z * z), np.sum(s * z)], [np.sum(s * z), np.sum(s) + 1e-12]])
-        step, k, old = np.linalg.solve(H, g), 1.0, loss(w)
-        while k > 1e-8 and loss(w - k * step) > old:
-            k /= 2
-        w = w - k * step
-    return float(w[0]), float(w[1])
 
 def apply_calibrator(cal, raw):
     raw = np.asarray(raw, dtype=float)
@@ -191,8 +204,8 @@ def predict(model, X):
     """Calibrated p(take). X: DataFrame with FEATURES."""
     return apply_calibrator(model["calibrator"], raw_predict(model, X))
 
-def fit_model(train, thresholds=THRESHOLDS):
-    """Fit + calibrate + pick the threshold using ONLY `train` (time-ordered 60/20/20 blocks: fit / early-stopping val / calibration, purged and
+def fit_model(train, margins=MARGINS):
+    """Fit + calibrate + pick the margin m using ONLY `train` (time-ordered 60/20/20 blocks: fit / early-stopping val / calibration, purged and
     embargoed against the next block). Returns None when there is not enough data. Row ids of each block are returned under '_split' (tests)."""
     import lightgbm as lgb
     d = train.sort_values(["t", "symbol"])
@@ -214,12 +227,12 @@ def fit_model(train, thresholds=THRESHOLDS):
     calib = fit_calibrator(raw, cal["y"].values)
     p = apply_calibrator(calib, raw)
     best = None
-    for thr in thresholds:                                          # chosen on the calibration block, i.e. inside the tune window only
-        sel = cal["r"].values[p >= thr]
+    for m in margins:                                               # chosen on the calibration block, i.e. inside the tune window only
+        sel = cal["r"].values[take_mask(p, cal["cost_r"].values, cal["rr"].values, m)]
         if len(sel) >= MIN_KEPT_CAL and (best is None or sel.mean() > best[0]):
-            best = (float(sel.mean()), thr, len(sel))
+            best = (float(sel.mean()), m, len(sel))
     imp = dict(zip(FEATURES, booster.feature_importance("gain").round(3).tolist()))
-    return {"model": ms, "calibrator": calib, "threshold": best[1] if best else None, "cal_kept": best[2] if best else 0, "cal_kept_avg_r": round(best[0], 4) if best else None,
+    return {"model": ms, "calibrator": calib, "margin": best[1] if best else None, "cal_kept": best[2] if best else 0, "cal_kept_avg_r": round(best[0], 4) if best else None,
             "n_fit": len(fit), "n_val": len(val), "n_cal": len(cal), "best_iteration": int(booster.best_iteration or 0), "importances": imp,
             "calibration": "isotonic" if calib["type"] == "isotonic" else calib["type"],
             "_split": {"fit": fit.index.tolist(), "val": val.index.tolist(), "cal": cal.index.tolist()}}
@@ -246,6 +259,21 @@ def calibration_report(p, y, bins=(0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 1.01)):
         out.append({"bin": f"{lo:.1f}-{min(hi, 1.0):.1f}", "n": int(m.sum()), "meanP": round(float(p[m].mean()), 3) if m.any() else None, "observed": round(float(y[m].mean()), 3) if m.any() else None})
     return {"brier": round(float(np.mean((p - y) ** 2)), 4), "baseRate": round(float(y.mean()), 3), "bins": out}
 
+LIFT_CRITERION = "ranking skill = Spearman(decile, avg R) >= 0.7 AND top-decile avg R > bottom-decile avg R"
+
+def lift_table(p, r, y):
+    """Diagnostic (not used for selection): OOS deciles of calibrated p against realised net R and win rate."""
+    p, r, y = (np.asarray(x, dtype=float) for x in (p, r, y))
+    if len(p) < 100:
+        return {"deciles": [], "spearman": None, "rankingSkill": False, "criterion": LIFT_CRITERION, "verdict": "too few OOS rows to judge ranking skill (model has no demonstrated ranking skill)"}
+    dec = pd.qcut(pd.Series(p).rank(method="first"), 10, labels=False).values
+    rows = [{"decile": int(d) + 1, "n": int((dec == d).sum()), "meanP": round(float(p[dec == d].mean()), 3), "winRate": round(float(y[dec == d].mean()), 3),
+             "avgR": round(float(r[dec == d].mean()), 3)} for d in range(10)]
+    rho = float(pd.Series([x["avgR"] for x in rows]).rank().corr(pd.Series(range(10)).rank()))
+    skill = rho >= 0.7 and rows[-1]["avgR"] > rows[0]["avgR"]
+    return {"deciles": rows, "spearman": round(rho, 3), "rankingSkill": bool(skill), "criterion": LIFT_CRITERION,
+            "verdict": f"ranking skill: higher calibrated p goes with higher realised R (Spearman {rho:.2f})" if skill else "model has no ranking skill"}
+
 def _recs(df):
     return df.to_dict("records")
 
@@ -254,28 +282,13 @@ def _month_bounds(m):
     return int(s.timestamp()), int((s + pd.offsets.MonthBegin(1)).timestamp())
 
 # ---------------- weekly retrain ----------------
-def load_bars(conn, cutoff, window_days):
-    """Price bars for training: the long history file (config.HISTORY_DB, opened read-only) when there is one, continued by the live database.
-    Only bars completed by the cutoff (learn.load_before). Where both have a bar, the history file wins."""
-    live, _ = learn.load_before(conn, cutoff, window_days)
-    import os, pathlib, sqlite3
-    if not config.HISTORY_DB or not os.path.exists(config.HISTORY_DB):
-        return live
-    h = sqlite3.connect(pathlib.Path(config.HISTORY_DB).resolve().as_uri() + "?mode=ro", uri=True); h.row_factory = sqlite3.Row
-    try:
-        out, _ = learn.load_before(h, cutoff, window_days)
-    finally:
-        h.close()
-    for s, d in live.items():
-        out[s] = pd.concat([out[s], d[d["ts"] > out[s]["ts"].iloc[-1]]], ignore_index=True) if s in out else d
-    return out
-
-def retrain(conn, cutoff, min_train_months=MIN_TRAIN_MONTHS, start_ts=ML_START, seed=None, champion=None):
+def retrain(conn, cutoff, min_train_months=MIN_TRAIN_MONTHS, start_ts=ML_START, seed=None, champion=None, history=None):
     """Train the meta-label model on data < cutoff and score its purged walk-forward OOS record. Saves the final model in `ml_models`
     (caller: run_cutoff). Deterministic: same data, same cutoff => identical model string and metrics."""
     window_days = max(1, (cutoff - start_ts) // 86400)
-    bars = load_bars(conn, cutoff, window_days)
-    dh, asof = learn.data_fingerprint(bars, {})
+    hist = learn.history_paths(conn) if history is None else history
+    bars, _ = learn.load_before(conn, cutoff, window_days, history=hist)
+    dh, asof = learn.data_fingerprint(bars, {}); asof["history"] = [os.path.basename(x) for x in hist]
     res = {"status": "insufficient_data", "kind": "ml", "cutoff": cutoff, "data_hash": dh, "data_asof": asof, "features_hash": FEATURES_HASH, "features": FEATURES,
            "params": None, "min_train_months": min_train_months, "oos": {"kept": {"trades": 0}, "base": {"trades": 0}, "skipped": {"trades": 0}}, "model": None}
     if not bars:
@@ -287,7 +300,7 @@ def retrain(conn, cutoff, min_train_months=MIN_TRAIN_MONTHS, start_ts=ML_START, 
     res["candidates"] = int(len(ds)); res["months"] = months
     if len(months) <= min_train_months:
         return res
-    base_rows, kept_rows, skipped_rows, calp, caly, month_log, blocked = [], [], [], [], [], [], {}
+    base_rows, kept_rows, skipped_rows, calp, caly, calr, month_log, blocked = [], [], [], [], [], [], [], {}
     for m in months[min_train_months:]:
         ms, me = _month_bounds(m)
         test = ds[(ds["t"] >= ms) & (ds["t"] < me)]
@@ -297,20 +310,20 @@ def retrain(conn, cutoff, min_train_months=MIN_TRAIN_MONTHS, start_ts=ML_START, 
         if model is None:
             month_log.append({"month": m, "trained": False}); continue
         p = predict(model, test); test = test.assign(p=p)
-        thr = model["threshold"]
-        cand = _recs(test[test["p"] >= thr]) if thr is not None else []
+        mg = model["margin"]
+        cand = _recs(test[take_mask(test["p"].values, test["cost_r"].values, test["rr"].values, mg)]) if mg is not None else []
         acc, blk = guardrails.apply_stream(cand)
         for k, v in blk.items(): blocked[k] = blocked.get(k, 0) + v
         acc_ids = {(x["t"], x["symbol"], x["direction"]) for x in acc}
         recs = _recs(test)
         base_rows += recs; kept_rows += acc; skipped_rows += [x for x in recs if (x["t"], x["symbol"], x["direction"]) not in acc_ids]
-        calp += p.tolist(); caly += test["y"].tolist()
-        month_log.append({"month": m, "trained": True, "threshold": thr, "candidates": len(recs), "kept": len(acc)})
+        calp += p.tolist(); caly += test["y"].tolist(); calr += test["r"].tolist()
+        month_log.append({"month": m, "trained": True, "margin": mg, "candidates": len(recs), "kept": len(acc)})
     final = fit_model(purged_split(ds, cutoff, cutoff + 86400 * 400))
     trained_months = [x for x in month_log if x["trained"]]
     res.update(status="ok", log=month_log, trainedMonths=len(trained_months), untrainedMonths=len(month_log) - len(trained_months), guardrailBlocks=blocked,
                oos={"kept": bt.metrics(kept_rows) or {"trades": 0}, "base": bt.metrics(base_rows) or {"trades": 0}, "skipped": bt.metrics(skipped_rows) or {"trades": 0},
-                    "calibration": calibration_report(calp, caly)})
+                    "calibration": calibration_report(calp, caly), "lift": lift_table(calp, calr, caly)})
     if kept_rows:
         sd = seed if seed is not None else cutoff % (2 ** 31)
         diff, pp = learn.paired_bootstrap(kept_rows, base_rows, seed=sd)
@@ -319,8 +332,8 @@ def retrain(conn, cutoff, min_train_months=MIN_TRAIN_MONTHS, start_ts=ML_START, 
                           random=bt.random_baseline(kept_rows, rows, tsl, np.random.default_rng(sd), config.SETUP_1H))
     if final:
         meta = {k: v for k, v in final.items() if k not in ("model", "calibrator", "_split")}
-        res["model"] = {**meta, "version": f"{ML_VERSION_PREFIX}{datetime.fromtimestamp(cutoff, timezone.utc):%Y%m%d}", "usable": final["threshold"] is not None}
-        res["params"] = {"kind": "ml", "version": res["model"]["version"], "threshold": final["threshold"]} if final["threshold"] is not None else None
+        res["model"] = {**meta, "version": f"{ML_VERSION_PREFIX}{datetime.fromtimestamp(cutoff, timezone.utc):%Y%m%d}", "usable": final["margin"] is not None}
+        res["params"] = {"kind": "ml", "version": res["model"]["version"], "margin": final["margin"]} if final["margin"] is not None else None
         res["_final"] = final
     return res
 
@@ -329,7 +342,7 @@ def store_model(conn, res, now=None):
     if not f:
         return None
     conn.execute("INSERT OR REPLACE INTO ml_models(cutoff,version,features_hash,data_hash,threshold,model,calibrator,meta,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                 (res["cutoff"], res["model"]["version"], FEATURES_HASH, res["data_hash"], f["threshold"], f["model"], json.dumps(f["calibrator"]),
+                 (res["cutoff"], res["model"]["version"], FEATURES_HASH, res["data_hash"], f["margin"], f["model"], json.dumps(f["calibrator"]),
                   json.dumps(res["model"]), int(now or time.time())))
     return res["model"]["version"]
 
@@ -340,7 +353,7 @@ def load_model(conn, cutoff=None, version=None):
     r = conn.execute(q + " ORDER BY cutoff DESC LIMIT 1", a).fetchone()
     if not r:
         return None
-    return {"cutoff": r["cutoff"], "version": r["version"], "threshold": r["threshold"], "model": r["model"], "calibrator": json.loads(r["calibrator"]),
+    return {"cutoff": r["cutoff"], "version": r["version"], "margin": r["threshold"], "model": r["model"], "calibrator": json.loads(r["calibrator"]),
             "features_hash": r["features_hash"], "data_hash": r["data_hash"], "meta": json.loads(r["meta"])}
 
 # ---------------- promotion (rules a', b, c, d, e) ----------------
@@ -380,7 +393,7 @@ def promote(conn, cutoff, run_id, res, now=None):
     ev = {"differs": bool(model.get("usable")) and model.get("version") != champ["version"] and not (champ.get("kind") == "ml" and champ.get("model_version") == model.get("version"))}
     reason = None
     if res["status"] != "ok" or not model.get("usable"):
-        reason = "no ML challenger: " + ("insufficient data" if res["status"] != "ok" else "the model keeps no candidate at any threshold on its calibration block")
+        reason = "no ML challenger: " + ("insufficient data" if res["status"] != "ok" else "the model keeps no candidate at any margin on its calibration block")
         promoted, checks = False, evaluate_rules_ml(ev)[1]
     else:
         o = res["oos"]; fr = forward_records(conn, cutoff)
@@ -398,13 +411,13 @@ def promote(conn, cutoff, run_id, res, now=None):
         used = sum(1 for h in hist if h["version"].startswith(CHAMPION_ML_VERSION))
         version = CHAMPION_ML_VERSION if not used else f"{CHAMPION_ML_VERSION}.w{run_id}"
         entry = {"version": version, "kind": "ml", "params": {**config.CHAMPION_V13, "news_w": 0.0, "use_news": False}, "model_version": model["version"],
-                 "model_cutoff": cutoff, "threshold": model["threshold"], "from_ts": cutoff + 86400}
+                 "model_cutoff": cutoff, "margin": model["margin"], "from_ts": cutoff + 86400}
         hist.append(entry); learn._meta_set(conn, "champion_history", hist)
         if champ.get("kind", "rules") == "rules":                                   # the old rules champion stays in shadow for 2 weeks (rollback under the same rules)
             sh = [s for s in (learn._meta_get(conn, "shadows") or []) if s["until"] > now]
             sh.append({"params": champ["params"], "until": cutoff + 86400 + learn.ROLLBACK_SHADOW_DAYS * 86400, "was": champ["version"]})
             learn._meta_set(conn, "shadows", sh)
-        decision["championAfter"] = {"version": version, "kind": "ml", "model": model["version"], "threshold": model["threshold"], "liveFrom": cutoff + 86400,
+        decision["championAfter"] = {"version": version, "kind": "ml", "model": model["version"], "margin": model["margin"], "liveFrom": cutoff + 86400,
                                      "description": "Price rules + ML filter"}
     conn.execute("INSERT OR REPLACE INTO promotions(cutoff,kind,run_id,promoted,decision,created_at) VALUES(?,?,?,?,?,?)", (cutoff, "ml", run_id, int(promoted), json.dumps(decision), now))
     conn.commit()
@@ -423,7 +436,7 @@ def run_cutoff(conn, cutoff, now=None, retrain_fn=None, **kw):
     decision = promote(conn, cutoff, run_id, res, now)
     champ_next = learn.champion_at(conn, cutoff + 86400)
     if res.get("params") and not decision["promoted"] and not (champ_next.get("kind") == "ml" and champ_next.get("model_version") == version):
-        learn._meta_set(conn, "challenger_ml", {"version": version, "cutoff": cutoff, "threshold": res["params"]["threshold"], "runId": run_id})
+        learn._meta_set(conn, "challenger_ml", {"version": version, "cutoff": cutoff, "margin": res["params"]["margin"], "runId": run_id})
     else:
         learn._meta_set(conn, "challenger_ml", None)
     learn._meta_set(conn, "ml_kill", None)                         # a new model resets the kill switch
@@ -462,7 +475,7 @@ def shadow_cycle(conn, now, model, strategy_kept, version_kept, scored=None, lik
     """Save every candidate (strategy ml_candidates, with p_take and whether it was kept) and, for kept ones, a paper-tracked row under strategy_kept.
     Guardrails (guardrails.py) are applied last and override the model. Returns counts."""
     scored = scored if scored is not None else score_candidates(conn, now, model)[0]
-    thr = model["threshold"]
+    mg = model["margin"]
     recent = [r["r_multiple"] for r in conn.execute("SELECT r_multiple FROM ideas WHERE strategy=? AND model_version LIKE ? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL ORDER BY closed_at", (strategy_kept, like))]
     kept_today = conn.execute("SELECT COUNT(*) c FROM ideas WHERE strategy=? AND model_version LIKE ? AND created_at>=?", (strategy_kept, like, _day_start(now))).fetchone()["c"]
     killed = guardrails.kill_switch_tripped(recent)
@@ -473,7 +486,8 @@ def shadow_cycle(conn, now, model, strategy_kept, version_kept, scored=None, lik
     n = {"candidates": 0, "kept": 0, "blocked": {}}
     kept_ideas, cand_ideas = [], []
     for idea, p in sorted(scored, key=lambda x: x[0]["score"], reverse=True):
-        ok, why = (False, "below threshold") if thr is None or p < thr else guardrails.allow(idea["risk"]["costR"], idea["stop"] is not None, kept_today + len(kept_ideas), recent, p)
+        take = mg is not None and bool(take_mask(p, idea["risk"]["costR"], idea["risk_reward"], mg))
+        ok, why = (False, "below threshold") if not take else guardrails.allow(idea["risk"]["costR"], idea["stop"] is not None, kept_today + len(kept_ideas), recent, p)
         if not ok and why != "below threshold":
             n["blocked"][why] = n["blocked"].get(why, 0) + 1
         cand_ideas.append({**idea, "p_take": round(p, 4), "ml_kept": int(ok), "model_version": CAND_VERSION})
@@ -510,7 +524,7 @@ def analytics_block(conn, now=None):
         n_oos = (o.get("kept") or {}).get("trades", 0)
         out["model"] = {**(m.get("model") or {}), "cutoff": learn._iso(last["cutoff"]), "dataHash": last["data_hash"], "status": m.get("status"), "active": bool(ch)}
         out["oos"] = {"kept": o.get("kept"), "base": o.get("base"), "skipped": o.get("skipped"), "diffR": o.get("diff"), "pPaired": o.get("p_paired"), "pAbs": o.get("p_abs"),
-                      "vsRandom": o.get("random"), "calibration": o.get("calibration"), "trainedMonths": m.get("trainedMonths"), "untrainedMonths": m.get("untrainedMonths"),
+                      "vsRandom": o.get("random"), "calibration": o.get("calibration"), "lift": o.get("lift"), "trainedMonths": m.get("trainedMonths"), "untrainedMonths": m.get("untrainedMonths"),
                       "guardrailBlocks": m.get("guardrailBlocks")}
         out["evidence"] = {"oosTrades": n_oos, "target": RULES_ML["min_oos_trades"], "reached": n_oos >= RULES_ML["min_oos_trades"],
                            "excludedMonths": m.get("untrainedMonths"), "trainedMonths": m.get("trainedMonths"),
@@ -524,6 +538,9 @@ def analytics_block(conn, now=None):
     return out
 
 
+def learn_ml_lift_criterion():
+    return LIFT_CRITERION
+
 def write_report(res, path):
     """Markdown report of one ML retrain (the first real 2020+ run is the first meaningful result)."""
     o = res.get("oos") or {}; m = res.get("model") or {}
@@ -536,9 +553,12 @@ def write_report(res, path):
         L.append(f"| OOS {k} | {x.get('trades', 0)} | {x.get('avg_R')} | {x.get('hit_rate')} | {x.get('profit_factor')} | {x.get('max_dd_R')} |")
     L += ["", f"- kept minus base (paired by day): {o.get('diff')}, p={o.get('p_paired')} (need >= 0.05R and p < {RULES_ML['max_p']})",
           f"- kept avg R > 0 (bootstrap p): {o.get('p_abs')} (need p < {RULES_ML['max_p']})", f"- random baseline: {o.get('random')}",
-          f"- calibration (OOS, unseen months): {o.get('calibration')}", f"- guardrail blocks: {res.get('guardrailBlocks')}",
+          f"- calibration (OOS, unseen months): {o.get('calibration')}",
+          f"- **{(o.get('lift') or {}).get('verdict', 'no lift table')}** (criterion: {learn_ml_lift_criterion()})", "",
+          "| decile of calibrated p | rows | mean p | win rate | avg net R |", "|---|---|---|---|---|",
+          *[f"| {x['decile']} | {x['n']} | {x['meanP']} | {x['winRate']} | {x['avgR']} |" for x in (o.get('lift') or {}).get('deciles', [])], "", f"- guardrail blocks: {res.get('guardrailBlocks')}",
           f"- final model: {m}", "", "## Per-month log", ""]
-    L += [f"- {x['month']}: " + (f"threshold {x['threshold']}, candidates {x['candidates']}, kept {x['kept']}" if x["trained"] else "not trained (too few rows)") for x in res.get("log", [])]
+    L += [f"- {x['month']}: " + (f"margin {x['margin']}, candidates {x['candidates']}, kept {x['kept']}" if x["trained"] else "not trained (too few rows)") for x in res.get("log", [])]
     L += ["", "Synthetic or real, the verdict is the promotion rules a', b, c, d, e in CHAMPION_CHALLENGER.md, not this table."]
     import os
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

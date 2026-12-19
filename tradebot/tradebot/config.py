@@ -18,7 +18,6 @@ def _list(name, default):
     return [s.strip().upper() for s in os.getenv(name, default).split(",") if s.strip()]
 
 DB_PATH = os.getenv("TRADEBOT_DB", "tradebot.db")
-HISTORY_DB = os.getenv("TRADEBOT_HISTORY_DB", "")      # optional long price history (read-only), used only to train the ML challenger
 STOCKS = _list("TRADEBOT_STOCKS", "SPY,QQQ,AAPL,MSFT,NVDA,TSLA,AMZN,GOOGL,META,AMD")
 CRYPTO = _list("TRADEBOT_CRYPTO", "BTC-USD,ETH-USD,SOL-USD")
 POLL_SECONDS = int(os.getenv("TRADEBOT_POLL_SECONDS", "120"))

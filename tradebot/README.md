@@ -56,8 +56,10 @@ Spec: `/mnt/project-files/trade-bot/CHAMPION_CHALLENGER.md` (frozen). Code: `tra
 
 ## ML meta-label challenger (Amendment 2)
 `tradebot/learn_ml.py` + `tradebot/guardrails.py`. One LightGBM filter ("take or skip") over the v1.3 PRICE-ONLY candidate stream, 14 frozen price features (`FEATURES_HASH`), no news features. CPU only (`lightgbm`, `scikit-learn`).
-- Purged + embargoed (7 days) expanding walk-forward from 2020, test 1 month, min 12 months of training data. Calibration (isotonic, Platt below 500 rows) and the threshold {0.50, 0.55, 0.60} use only a held-out block of the training window.
+- Purged + embargoed (7 days) expanding walk-forward from 2020, test 1 month, min 12 months of training data. Calibration (isotonic, Platt below 500 rows) and the margin m {0, 0.05, 0.10} (Amendment 3: take a candidate if p > (1 + costR + m)/(1 + RR), per candidate) use only a held-out block of the training window.
 - Weekly (after the param challenger): `challenger_runs(kind='ml')`, model text in `ml_models`, decision in `promotions(kind='ml')`. Rules a' (vs the unfiltered price-only base), b, c, d, e with p < 0.025.
 - Shadow: every price-only candidate is saved as `ml_candidates` (with `p_take` and whether it was kept); kept ones also as `challenger_ml` (paper only). `guardrails.py` (cost gate 0.15R, max 5/day, stop required, kill switch at rolling-20 avgR < -0.5R) overrides any model output.
 - If promoted: champion `rules-v1.4-ml` (price rules + ML filter), live Monday. `/api/feed.champion` and `/api/analytics.championInfo` say so. Kill switch on the ML champion falls back to the last rules champion and logs it. The param challenger is paused while the ML filter is champion.
 - `/api/analytics.challengerMl`: evidence label, OOS kept/base/skipped, calibration (Brier + bins), forward record, skipped trades and what they did, guardrails, kill-switch state.
+- Calibration (isotonic by PAV, Platt) is implemented in numpy; `scikit-learn` is only needed by the cross-check test (skipped if it will not import). The report and card carry an OOS decile lift table and say "model has no ranking skill" when there is no monotone lift.
+- History: retraining (param and ML) merges `backtest.db` next to the live DB (or `TRADEBOT_HISTORY_DB`, os.pathsep-separated) with the live DB, deduped (candles by symbol+ts, news by id; live wins).
