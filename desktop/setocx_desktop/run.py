@@ -75,6 +75,7 @@ def main():
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
     threading.Thread(target=refresh_loop, daemon=True).start()
+    from . import vault; threading.Thread(target=vault.loop, daemon=True).start()      # the user's saved assets: own thread, own database
     threading.Timer(1.5, lambda: open_ui(f"http://127.0.0.1:{port}/")).start()
     print(f"SETOCX is running at http://127.0.0.1:{port}/  (close this window to stop it)")
     srv.run()

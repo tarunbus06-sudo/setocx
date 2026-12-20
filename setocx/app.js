@@ -1,7 +1,7 @@
 /* SETOCX app shell + screens. Paper-only: no broker connection, no order entry. */
 (function(SX){
 const {esc,icon,card,price,pct,chg}=SX;
-const NAV=[['overview','Overview','home'],['markets','Markets','markets'],['intelligence','Intelligence','news'],['research','Research','research'],['analytics','Analytics','analytics'],['simulator','Simulator','sim'],['settings','Settings','settings']];
+const NAV=[['overview','Overview','home'],['markets','Markets','markets'],['vault','Vault','vault'],['intelligence','Intelligence','news'],['research','Research','research'],['analytics','Analytics','analytics'],['simulator','Simulator','sim'],['settings','Settings','settings']];
 const qt=new URLSearchParams(location.search).get('theme');if(qt)localStorage.setItem('sx.theme',qt);
 const S={route:'overview',feed:null,period:'1D',asset:'SPY',mTab:'stock',mQ:'',nCat:'all',nSel:null,rSel:null,rTab:'for',theme:localStorage.getItem('sx.theme')||'light',defPeriod:localStorage.getItem('sx.period')||'1D',api:localStorage.getItem('sx.api')||'',toast:''};
 const $=s=>document.querySelector(s);
@@ -79,7 +79,7 @@ function status(){const f=S.feed;if(f.isDemo)return['warn','DEMO DATA','Not live
 const conn=()=>{const [d,t1,t2]=status();return`<div><b><span class="dot ${d}"></span>${t1}</b>${esc(t2)}</div>`};
 function shell(){
  return`<div class="app"><aside class="sidebar"><div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="var(--text)"/><path d="M10 24l5-6 4 3 7-9" stroke="var(--bg)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="12" r="2.4" fill="#6655E8"/></svg><div><b>SETOCX</b><small>Market intelligence</small></div></div>
- <nav class="nav" aria-label="Main">${NAV.map(([id,l,ic])=>`<a href="#/${id}" data-nav="${id}" title="${l}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>
+ <nav class="nav" aria-label="Main">${NAV.map(([id,l,ic])=>`<a href="#/${id}" data-nav="${id}" title="${l}">${icon(ic)}<span>${l}</span>${SX.navBadge?SX.navBadge(id):''}</a>`).join('')}</nav>
  <div class="conn">${conn()}</div></aside>
  <div class="main"><header class="header"><div class="search">${icon('search')}<input id="gs" type="search" placeholder="Search markets, stocks or news…" autocomplete="off" aria-label="Global search"><div class="results" id="gr"></div></div><span class="spacer"></span><span class="pill hide">Paper only</span>${demoPill()}<button class="iconbtn" data-act="toggletheme" aria-label="Toggle appearance">${icon(document.documentElement.dataset.theme==='dark'?'sun':'moon')}</button><span class="avatar" title="Profile">S</span></header>
  <main class="content" id="view"></main></div></div>`}
@@ -93,7 +93,7 @@ function go(r){if(location.hash!=='#/'+r)location.hash='#/'+r;else{S.route=r;ren
 function route(){const r=location.hash.replace('#/','');S.route=V[r]?r:'overview';if(S.feed)render()}
 /* global search */
 function search(q){const R=$('#gr');q=q.trim().toLowerCase();if(!q){R.classList.remove('open');return}
- const a=SX.universe.filter(u=>(u.symbol+u.name).toLowerCase().includes(q)).slice(0,5),n=S.feed.news.filter(x=>x.headline.toLowerCase().includes(q)).slice(0,4);
+ const a=SX.universe.concat(SX.extraAssets()).filter(u=>(u.symbol+u.name).toLowerCase().includes(q)).slice(0,5),n=S.feed.news.filter(x=>x.headline.toLowerCase().includes(q)).slice(0,4);
  R.innerHTML=(a.length?'<h6>Assets</h6>'+a.map(u=>`<button data-act="asset" data-sym="${u.symbol}">${SX.mono(u.symbol)}<span><b>${u.symbol}</b> <span class="mut">${esc(u.name)}</span></span></button>`).join(''):'')+(n.length?'<h6>News</h6>'+n.map(x=>`<button data-act="news" data-id="${x.id}">${esc(x.headline)}</button>`).join(''):'')||'<div class="empty">No results</div>';R.classList.add('open')}
 /* events */
 document.addEventListener('click',e=>{const t=e.target.closest('[data-act]');if(!t){if(!e.target.closest('.search'))$('#gr')?.classList.remove('open');return}
@@ -112,7 +112,7 @@ document.addEventListener('input',e=>{if(e.target.id==='gs')search(e.target.valu
 document.addEventListener('keydown',e=>{if(e.target.id==='gs'){if(e.key==='Enter')$('#gr button')?.click();if(e.key==='Escape'){e.target.value='';search('')}}});
 document.addEventListener('submit',e=>{if(e.target.id==='simform'){e.preventDefault();(async()=>{try{await SX.sim.add($('#sf1').value,$('#sf2').value,+$('#sf3').value);toast('Hypothetical position added')}catch(x){toast('Could not add position (engine must be reachable on localhost)')}render()})()}});
 window.addEventListener('hashchange',route);
-let rt;SX.onUpdate=()=>{clearTimeout(rt);rt=setTimeout(()=>S.feed&&document.getElementById('view')&&!document.activeElement.matches('input,select')&&render(),150)};
+let rt;SX.onUpdate=()=>{clearTimeout(rt);rt=setTimeout(()=>S.feed&&document.getElementById('view')&&!document.activeElement.matches('input,select,textarea')&&render(),150)};
 async function boot(keep){if(!keep){S.feed=await SX.loadFeed();if(!SX.universe.some(u=>u.symbol===S.asset))S.asset=(SX.universe[0]||{}).symbol||'SPY'}S.period=S.defPeriod;document.getElementById('root').innerHTML=shell();route();render()}
 SX.hook={S,V,render,toast,go,allIdeas,boot};
 applyTheme();boot().then(()=>{setInterval(async()=>{if(!SX.live)return;try{S.feed=await SX.loadFeed();$('.conn').innerHTML=conn();SX.live&&!document.activeElement.matches('input')&&render()}catch(e){}},60000)});

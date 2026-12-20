@@ -35,6 +35,15 @@ Paste each key in **Settings**, press **Save**, then **Test connection**. Keys a
 
 **Claude Opus reviews are optional.** They need [Claude Code](https://claude.com/claude-code) installed and signed in with your own Claude plan, and they use that plan's limits. You can turn them off in Settings.
 
+## The Vault
+
+The **Vault** page, below Markets, follows the stocks and coins you choose: price, daily change, small chart and last update. You can add notes, group assets in collections and folders, and set price alerts. Click an asset to open it in Markets.
+
+- Most US stocks and funds work, and coins that trade against the US dollar on Coinbase or Kraken. It holds up to 100 assets.
+- Old prices are marked **Stale** and missing ones **No data**. SETOCX never fills gaps with made-up numbers.
+- Alerts are shown inside SETOCX, only while it is running. They are checked every few minutes, so a very short price spike can be missed.
+- Your Vault is stored only on your PC. It never changes the research ideas.
+
 ## Does it learn?
 
 Every Sunday SETOCX looks for better settings and trains a small machine-learning filter on your own PC. New versions are tested on paper first and only go live if they pass fixed rules. The filter needs at least a year of price history, which is not included in this download, so until then it only says that it needs more data. The first training on real history since 2020 found no edge.
