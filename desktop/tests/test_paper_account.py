@@ -10,9 +10,9 @@ BTC = "BTC-USD"
 
 @pytest.fixture
 def m(v, monkeypatch):
-    from setocx_desktop import bookdb, commands, forecast, memory, paperbook, paths, today, tradenotes
+    from setocx_desktop import bookdb, commands, forecast, memory, paperbook, paths, today, tradenotes, trust
     class M: pass
-    M.c, M.vault, M.tmp = v; M.bookdb, M.commands, M.forecast, M.memory, M.pb, M.paths, M.today, M.notes = bookdb, commands, forecast, memory, paperbook, paths, today, tradenotes
+    M.c, M.vault, M.tmp = v; M.bookdb, M.commands, M.forecast, M.memory, M.pb, M.paths, M.today, M.notes, M.trust = bookdb, commands, forecast, memory, paperbook, paths, today, tradenotes, trust
     monkeypatch.setattr(M.paths, "memory_dir", lambda: M.tmp / "Trade-Memory"); paperbook._rules.update(key=None, rules=[]); today._why.update(key=None, data=None)
     from setocx_desktop import paper_routes
     monkeypatch.setattr(paper_routes, "notes", lambda: None)
@@ -263,3 +263,70 @@ def test_weekly_training_recreates_a_live_virtual_trade(m):
     put(rows, t0, "coinbase"); idea("live", at=t0, exp=t0 + 5 * DAY); c = eng(); paper.settle(c, t0 + 5 * H); c.commit(); live = c.execute("SELECT * FROM ideas WHERE id='live'").fetchone(); assert live["status"] == "hit_stop"
     df = pd.read_sql("SELECT * FROM candles WHERE symbol=? ORDER BY ts", eng(), params=(BTC,)); r, tsl = bt.bar_rows({BTC: df}); x = {"symbol": BTC, "asset_class": "crypto", "direction": "long", "entry": 100.0, "stop": 95.0, "target": 110.0, "score": 50, "expires_at": t0 + 5 * DAY}
     past = bt.run_generic([(t0, BTC, None, None)], r, tsl, config.SETUP_1H, lambda t, g: [x])[0][0]; assert (past["r"], past["ret"], past["status"], past["closed_ts"]) == (live["r_multiple"], live["return_pct"], live["status"], live["closed_at"])
+
+# ---------- earning trust (Amendment 7) ----------
+W = 7 * DAY
+def k1(i, r, kind=("stock", "short"), per=2): t = FRI + (i // per) * DAY + i % per; return {"t": t, "done": t + H, "r": r, "kind": kind}
+def one(m, l): return next(x for x in m.trust.kinds(l) if x["key"] == "stock-short")
+
+def test_a_losing_kind_goes_off_and_comes_back(m):
+    lose = [k1(i, -1 if i % 4 else 1) for i in range(60)]; x = one(m, lose); assert x["off"] and x["checks"][-1]["n"] in range(30, 61) and "Switched off" in x["text"]
+    at = x["periods"][0][0]; k = ("stock", "short"); rows = m.trust.kinds(lose); assert m.trust.is_off(rows, k, at) and not m.trust.is_off(rows, k, at - 1) and not m.trust.is_off(rows, ("stock", "long"), at)
+    back = one(m, lose + [k1(i, 1) for i in range(60, 130)]); assert not back["off"] and back["periods"][0][1] and any(c["result"] == "on" for c in back["checks"]) and back["trades"] < 70
+    assert one(m, lose + [k1(i, -1) for i in range(60, 200)])["off"]
+
+def test_a_bad_week_is_not_enough_to_switch_off(m):
+    assert not one(m, [k1(i, -1, per=20) for i in range(100)])["off"]                                # 100 losses on 5 days
+    assert not one(m, [k1(i, -1) for i in range(29)])["off"] and m.trust.kinds([])[0]["text"].startswith("0 of 30")
+
+def test_luck_rarely_switches_a_kind_off(m):
+    g = np.random.default_rng(3); assert sum(bool(one(m, [k1(i, float(r)) for i, r in enumerate(g.choice([-1.0, 1.0], 200))])["periods"]) for _ in range(100)) <= 10
+
+def rec(m, rs, who="you", spy=0.0, per=1, now=None):
+    """A finished account with these R results, one trade per day (per = trades a day)."""
+    l = [T(str(i), SUN + (i // per) * DAY + i % per * H, SUN + (i // per) * DAY + (i % per + 2) * H, float(r) * 5) for i, r in enumerate(rs)]; now = now or SUN + (len(rs) // per + 1) * DAY
+    s = {"equity": 10000 + spy, "profit": spy, "line": [{"t": SUN, "c": 10000.0}, {"t": SUN + 10, "c": 10000.0 + spy}]}; return m.trust.ready(who, m.pb.account(l, SUN, now), SUN, now, s, m.pb.known)
+GOOD = [1.5, 1.2, -1, 1.4, -1, 1.6] * 20
+
+def test_ready_only_at_the_fixed_looks(m):
+    assert not rec(m, GOOD[:49])["ready"] and "49 of 50" in rec(m, GOOD[:49])["text"]
+    x = rec(m, GOOD[:60]); assert x["ready"] and "no promise" in x["text"] and x["next"] == 100 and {p["state"] for p in x["points"]} == {"ok"}
+    f = rec(m, GOOD[:54]); assert not f["ready"] and "8 weeks" in f["text"]                           # 54 trades, but not yet 8 weeks: the look waits
+    b = rec(m, GOOD[:60], "bot"); assert not b["ready"] and "60 of 200" in b["text"]
+
+def test_each_point_can_stop_it(m):
+    assert not rec(m, GOOD[:60], spy=5000)["ready"]                                                  # holding SPY did better
+    assert not rec(m, GOOD[:60], per=3)["ready"]                                                     # 20 days is not 8 weeks
+    assert not rec(m, [-0.2] * 57 + [9, 9, 9], per=1)["ready"]                                       # three lucky trades
+    assert not rec(m, [-1.0] * 30 + [3.0] * 30)["ready"]                                             # a drop of more than 10%
+    assert not rec(m, [1, -1] * 30)["ready"]
+
+def test_green_goes_away_when_results_turn(m):
+    x = rec(m, GOOD[:60] + [-1.0] * 25); assert not x["ready"] and "got worse" in x["text"] and x["next"] == 100
+    y = rec(m, GOOD[:60] + [-1.0] * 20 + [1.0] * 15); assert not y["ready"]                          # it does not flicker back before the next look
+
+def test_no_skill_rarely_turns_green(m):
+    g = np.random.default_rng(5); assert sum(any(rec(m, r[:n])["ready"] for n in (50, 100, 200)) for r in (g.choice([-1.0, 1.0], 200) for _ in range(100))) <= 5
+
+def test_switched_off_ideas_leave_the_list(m, monkeypatch):
+    put(bars(BTC, SUN - H - 1200, 40, price=lambda i: 100.0), SUN, "coinbase"); m.bookdb.start(SUN - 400 * DAY)
+    for i in range(60): t = SUN - (70 - i) * DAY; idea(f"o{i}", strategy="all_candidates", at=t, filled=t + H, closed=t + 5 * H, status="hit_stop", r=-1.0, ret=-5.0)
+    idea("i1", at=SUN - 3 * H); from tradebot import api
+    monkeypatch.setattr(api.time, "time", lambda: SUN); d = m.today.overview(SUN); assert not d["ideas"] and [x["id"] for x in d["off"]] == ["i1"] and "switched off" in d["empty"]
+    assert m.today.decide("i1", "paper", now=SUN); assert "switched off" in json.dumps(m.pb.overview(SUN)["signals"]).lower(); m.notes.sync(SUN); h = (m.tmp / "Trade-Memory" / "Home.md").read_text(encoding="utf-8")
+    assert "Buy crypto: **off**" in h and "Ready for real money?" in h and "## Rules" in h
+
+@pytest.mark.parametrize("q", ["am i ready for real money?", "should I start trading real money", "is the bot ready", "is it safe to use real money yet"])
+def test_asking_about_real_money(m, q): a = m.commands.parse(q); assert "Not yet" in a["answer"] and "Not financial advice" in a["answer"] and not a["action"]
+
+def test_asking_which_kinds_lose(m): a = m.commands.parse("which signals are losing?")["answer"]; assert "sell stocks" in a and "-0.11R" in a
+
+def test_real_money_question_about_buying_is_never_a_yes(m):
+    for q in ("should I buy Tesla with real money?", "can I invest real money in Bitcoin"): assert m.commands.parse(q)["answer"] == m.commands.NO_TRADE
+
+def test_no_checks_left_is_said(m): x = rec(m, [0.1, -0.1] * 200, "bot"); assert not x["ready"] and "no checks left" in x["text"] and x["next"] is None
+
+def test_spy_is_compared_only_with_prices_already_known(m):
+    l = [T(str(i), SUN + i * DAY, SUN + i * DAY + 2 * H, float(r) * 5) for i, r in enumerate(GOOD[:58])]; at = m.pb.known(l[-1]); a = m.pb.account(l, SUN, at)
+    go = lambda t: m.trust.ready("you", a, SUN, at, {"equity": 10000, "profit": 0, "line": [{"t": SUN, "c": 10000.0}, {"t": t, "c": 99999.0}]}, m.pb.known)["ready"]
+    assert go(at - 60) and not go(at - H)                                                              # a bar that is still running at that moment is not used

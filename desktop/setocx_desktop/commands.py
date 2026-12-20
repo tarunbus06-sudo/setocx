@@ -212,6 +212,16 @@ def read_sim():
     t = f"{money(a['equity'])} of virtual money, {len(p)} open position{'s' if len(p) != 1 else ''}"
     return say(t + (": " + "; ".join(f"{x['side']} {x['qty']:g} {vault.display(x['symbol'])}, {'up' if x['pnl'] >= 0 else 'down'} ${abs(x['pnl']):,.2f}" for x in p[:8]) if p else "") + ".")
 
+def read_ready():
+    from . import paperbook
+    y, b = paperbook.overview()["ready"]; return say(f"{y['text']} The bot: {b['text'][0].lower() + b['text'][1:]} I can't tell you what to do with real money. Not financial advice.")
+
+def read_signals():
+    from . import paperbook
+    l = paperbook.overview()["signals"]; off = [x["name"].lower() for x in l if x["off"]]; w = min(l, key=lambda x: x["past"]["avgR"])
+    return say((f"Switched off because they keep losing: {', '.join(off)}." if off else "No kind of idea is switched off yet.") + " " + " ".join(f"{x['name']}: " + (f"off after {x['offAfter']} trades, {x['trades']} tracked since" if x["off"] else f"{x['trades']} finished") + (f", {x['avgR']:+.2f}R on average." if x["trades"] else ".") for x in l)
+               + f" On past prices since {w['past']['from']}, the weakest kind was {w['name'].lower()}, {w['past']['avgR']:+.2f}R per trade.")
+
 def read_paper():
     from . import paperbook
     o = paperbook.overview(); b = {x["key"]: x for x in o["books"]}; y, s = b["you"], b["spy"]; g = lambda x: f"{'up' if x >= 0 else 'down'} £{abs(x):,.2f}"
@@ -329,6 +339,9 @@ def parse(question, asset=None):
     if f(r"(?:(?:read|show|list|check|tell me|what are|what's|do i have(?: any)?|any)\s*(?:me\s+)?)?(?:out\s+)?(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+|any\s+)?(?:price\s+)?alerts"): return read_alerts()
     if f(r"(?:what's|what is|read|list|tell me what's|what do i have|show me what's)\s+(?:is\s+)?(?:in\s+)?(?:my\s+|the\s+)(?:vault|saved assets)|how is my vault(?: doing)?|what(?:'s| is) saved(?: in my vault)?"): return read_vault()
     if f(r"(?:how is|how's|what's in|read|check|list)\s+(?:my\s+|the\s+)simulator(?:\s+doing)?|(?:what|which|do i have any|any)\s+(?:are my\s+|simulator\s+)?open (?:simulator )?positions(?: do i have)?|(?:my\s+)?(?:simulator|open) positions"): return read_sim()
+    if re.search(r"\breal (money|trad(e|es|ing))\b", low) and re.search(r"\b(buy|buying|sell|selling|short|shorting|invest|investing)\b", low): return say(NO_TRADE)
+    if re.search(r"\breal (money|trad(e|es|ing))\b", low) and re.search(r"\b(ready|should i|can i|safe|start|when)\b", low) or f(r"(?:am i|is (?:it|the bot|setocx)|are we) ready(?: yet| to trade| for trading)?"): return read_ready()
+    if f(r"(?:which|what) (?:signals?|kinds?(?: of ideas?| of trades?)?|ideas?|types?(?: of ideas?)?)(?: are| is| have| keep| keeps)?(?: switched off| turned off| losing(?: money)?| off)(?: right now)?"): return read_signals()
     if f(r"(?:how is|how's|how are|read|check|what's in|show me how)\s+(?:my\s+|the\s+)?(?:paper (?:account|trades?|trading|money)|virtual (?:account|trades?|money)|trades)(?:\s+doing)?|(?:am i|is the bot)(?: winning| beating (?:the bot|me|spy|the market))"): return read_paper()
     m = f(r"(?:(?:is there\s+)?any|what's the|what is the|show me|read me|read|latest|give me|get)?\s*(?:the\s+)?(?:latest\s+|new\s+|recent\s+)?(?:news|headlines)\s+(?:on|about|for)\s+(.+)")
     if m:

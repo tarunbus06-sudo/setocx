@@ -131,14 +131,13 @@ Changing a number here needs a new amendment and starts the evidence again.
 Nothing in the engine changes. Both parts live in `desktop/setocx_desktop/trust.py`, read stored trades and are replayed from them every time.
 
 **Ready check (ready-v1).** Judged for two accounts: the person and the bot. An account is looked at only when it has finished 50, 100, 200 or 400 trades (the bot: 200 or 400, as in the stop rule).
-Between two looks nothing can turn it green. At a look every point must hold:
-1. at least 56 days since the paper account started, and finished trades that opened on at least 20 different days;
-2. the average result after costs is above zero, with p below 0.0125 (four looks; the bot 0.025, two looks), resampling whole days;
-3. the account has made more than SPY bought and held over the same time;
-4. the biggest drop of the account so far is at most 10%;
-5. the total is still above zero without its best 5% of trades (rounded up), so it does not rest on a few lucky ones.
+A look waits until 56 days have passed since the paper account started and the finished trades opened on at least 20 different days. Between two looks nothing can turn it green. At a look every point must hold:
+1. the average result after costs is above zero, with p below 0.0125 (four looks; the bot 0.025, two looks), resampling whole days;
+2. the account has made more than SPY bought and held over the same time;
+3. the biggest drop of the account so far is at most 10%;
+4. the total is still above zero without its best 5% of trades (rounded up), so it does not rest on a few lucky ones.
 
-Green lasts only while points 3 and 4 hold today and the latest 30 trades are above zero on average. Otherwise it goes back to "not yet" until the next look. It is a test of practice results.
+Green lasts only while points 2 and 3 hold today and the latest 30 trades are above zero on average. Otherwise it goes back to "not yet" until the next look. It is a test of practice results.
 It is never a promise, and SETOCX still has no broker connection.
 
 **Switch-off (off-v1).** Four fixed kinds: buy stocks, sell stocks, buy crypto, sell crypto. Evidence is every finished idea that passed the bot's rules since the paper account started (`all_candidates`),
@@ -148,3 +147,6 @@ switch-off are above zero on average (looked at every 10 trades). Its evidence t
 
 **Past prices, shown but not used.** For each kind, the champion's price rules are replayed on the stored history since 2020 without the news check, because old headlines are not available. This is a
 different stream from the live one (see Amendment 2), so it never switches anything off. It is called a losing kind only if its average is below zero with p below 0.0125 in both halves of the time, each with at least 200 trades.
+
+Result of the past-price replay (run once, 2026-12-20; 8,962 trades, 2020-01-15 to 2026-12-16, halves split at 2023-07-01): buy stocks -0.006R, sell stocks -0.108R, buy crypto +0.023R, sell crypto -0.036R. No kind met the test in both halves
+(sell stocks: first half p 0.108, second half p 0.0025), so none is called a losing kind. Simulated ready check, one trade a day for 200 days: a trader with no edge passes at some point in 1.7% of 600 runs, +0.2R per trade in 73%, +0.3R in 98%.

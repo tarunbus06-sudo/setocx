@@ -45,6 +45,8 @@ Paste each key in **Settings**, press **Save**, then **Test connection**. Keys a
 
 **Trade memory** writes a note for every trade, rule and day into a folder of plain text files that opens as an [Obsidian](https://obsidian.md) vault. A rule from one trade is only a candidate. It is used only after at least 30 later trades prove it.
 
+**Ready for real money?** My trades has a check that stays on "not yet" until the results hold up: at least 50 finished trades over 8 weeks, a profit that is very unlikely to be luck, more than holding SPY, no drop above 10%, and not just a few lucky trades. Passing is no promise. Kinds of ideas that keep losing are switched off and come back if they recover.
+
 ## The Vault
 
 The **Vault** page, below Markets, follows the stocks and coins you choose: price, daily change, small chart and last update. You can add notes, group assets in collections and folders, and set price alerts. Click an asset to open it in Markets.

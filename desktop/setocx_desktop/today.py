@@ -5,7 +5,7 @@ import json, re, time, uuid
 import pandas as pd
 from datetime import datetime
 from tradebot import api, config, dq, learn, market, ranker
-from . import bookdb, council, forecast, memory, paperbook, review, vault
+from . import bookdb, council, forecast, memory, paperbook, review, trust, vault
 from .paperbook import UK, BookError
 
 MIN_LEFT_S = 24 * 3600
@@ -99,6 +99,7 @@ def empty_text(w, now):
     return ". ".join(parts) + "." if parts else "Every idea that passed the checks is already being tracked."
 
 # ---------- the screen ----------
+OFF_TEXT = "The only ideas right now are of a kind that keeps losing, so it is switched off. You can see them below."
 def _state(d, t):
     undo = paperbook.can_undo(d, time.time())
     if d["action"] == "skip": return {"id": d["id"], "what": "skip", "reason": d["reason"], "canUndo": undo}
@@ -118,15 +119,16 @@ def overview(now=None):
                 if not px: continue
                 good, against, every = reasons(i); r = dec.get((i["ticker"], i["direction"]))
                 ms = memory.matching(act, memory.tags({"direction": i["direction"], "asset_class": i["assetClass"], "features": features(e, i), "evidence_for": i["evidenceFor"], "evidence_against": i["evidenceAgainst"], "score": i["confidence"], "t": now}))
-                cards.append({"id": i["id"], "group": group, "symbol": i["ticker"], "display": vault.display(i["ticker"]), "name": config.NAMES.get(i["ticker"], i["ticker"]), "assetClass": i["assetClass"], "direction": i["direction"], "score": i["confidence"],
+                grp = "off" if group == "idea" and trust.is_off(d["signals"], (i["assetClass"], i["direction"]), now) else group
+                cards.append({"id": i["id"], "group": grp, "symbol": i["ticker"], "display": vault.display(i["ticker"]), "name": config.NAMES.get(i["ticker"], i["ticker"]), "assetClass": i["assetClass"], "direction": i["direction"], "score": i["confidence"],
                               "horizon": i["horizon"], "why": good, "against": against, "allAgainst": every, "card": trade_card(i, px, acct), "opinions": opinions(e, i), "memory": [{k: x[k] for k in ("id", "title", "side")} for x in ms],
                               "decision": _state(r, mine.get(r["id"])) if r else None, "canTrade": _left(i) - now >= MIN_LEFT_S, "createdAt": i["createdAt"]})
         side = lambda x: 1 if any(m["side"] == "avoid" for m in x["memory"]) else -1 if x["memory"] else 0                      # an active "avoid" rule puts the idea last
-        ideas, near = (sorted([x for x in cards if x["group"] == g], key=side)[:5] for g in ("idea", "near"))
-        m = forecast.models(now); leads = {}; fc = {s: {h: forecast.view(s, h, forecast.make(s, h, now, m, leads=leads)) for h in forecast.H} for s in dict.fromkeys([x["symbol"] for x in ideas + near] + config.STOCKS + config.CRYPTO)}
-        w = why(e, now) if not ideas else []; ov = vault.overview(now)
+        ideas, near, off = (sorted([x for x in cards if x["group"] == g], key=side)[:5] for g in ("idea", "near", "off"))
+        m = forecast.models(now); leads = {}; fc = {s: {h: forecast.view(s, h, forecast.make(s, h, now, m, leads=leads)) for h in forecast.H} for s in dict.fromkeys([x["symbol"] for x in ideas + near + off] + config.STOCKS + config.CRYPTO)}
+        w = why(e, now) if not ideas and not off else []; ov = vault.overview(now)
         mv = sorted([a for a in ov["assets"] if a["changePct"] is not None and abs(a["changePct"]) >= 1 and (a["state"] == "ok" or a["state"] == "closed" and a["asOf"] >= d0)], key=lambda a: -abs(a["changePct"]))
-        return {"generatedAt": now, "edge": paperbook.edge(e, now), "ideas": ideas, "near": near, "empty": empty_text(w, now) if not ideas else None, "forecasts": fc, "names": {s: config.NAMES.get(s, s) for s in fc},
+        return {"generatedAt": now, "edge": paperbook.edge(e, now), "ready": [{k: r[k] for k in ("who", "ready", "text")} for r in paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)], "ideas": ideas, "near": near, "off": off, "empty": None if ideas else OFF_TEXT if off else empty_text(w, now), "forecasts": fc, "names": {s: config.NAMES.get(s, s) for s in fc},
                 "vault": {"saved": len(ov["assets"]), "movers": [{k: a[k] for k in ("symbol", "display", "name", "price", "changePct", "state")} for a in mv[:8]], "alerts": [a for a in ov["alerts"] if a["triggeredAt"] and a["triggeredAt"] >= d0]},
                 "account": {**{k: acct[k] for k in ("equity", "cash", "profit", "profitPct", "winRate")}, "open": len(acct["open"]), "waiting": len(d["waiting"]), "closed": len(acct["closed"]), "goal": paperbook.GOAL}, "skipReasons": SKIP_REASONS}
 

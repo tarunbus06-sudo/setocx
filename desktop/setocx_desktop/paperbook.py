@@ -10,7 +10,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from tradebot import api, config, db as edb, learn, market, paper
-from . import bookdb, council, forecast, memory, review, vault
+from . import bookdb, council, forecast, memory, review, trust, vault
 
 VERSION = "paper-v1"
 START, RISK, MAX_SHARE, MIN_STAKE = 10000.0, 0.005, 0.25, 50.0      # £; 0.5% of the account at risk per trade; at most a quarter of the account in one trade
@@ -204,6 +204,10 @@ def rules(e, c, start):
     return _rules["rules"]
 
 # ---------- the My trades screen ----------
+def signals(e, start):
+    """Which kinds of ideas are switched off. Evidence = every idea that passed the bot's rules, shown or not (Amendment 7)."""
+    return trust.kinds([{"t": t["filled_at"], "done": known(t), "r": t["r"], "kind": trust.kind(t)} for t in bot_trades(e, start, config.STRAT_ALL) if t["closed_at"] and t["r"] is not None])
+
 def week_start(now):
     d = datetime.fromtimestamp(now, UK); return int((d - timedelta(days=d.weekday())).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
@@ -254,10 +258,12 @@ def learning(e, now):
 
 def collect(e, c, now):
     """Everything both screens and the notes are built from."""
-    start = bookdb.start(now); got, wait, skips = user_trades(e, c); bot = bot_trades(e, start); rl = rules(e, c, start); op = review.opus_confirmed_ids(e); ag = council_agreed(e, bot)
+    start = bookdb.start(now); got, wait, skips = user_trades(e, c); bot = bot_trades(e, start); rl = rules(e, c, start); sg = signals(e, start); op = review.opus_confirmed_ids(e); ag = council_agreed(e, bot)
     avoid = lambda t: any(r["side"] == "avoid" for r in memory.matching(memory.active_at(rl, t["created_at"]), t["tags"]))
-    sel = {"you": got, "bot": bot, "opus": [t for t in bot if t["id"] in op], "council": [t for t in bot if t["id"] in ag], "memory": [t for t in bot if not avoid(t)]}
-    return {"start": start, "books": {k: account(v, start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "real": real_trades(c)}
+    sel = {"you": got, "bot": bot, "opus": [t for t in bot if t["id"] in op], "council": [t for t in bot if t["id"] in ag], "memory": [t for t in bot if not avoid(t) and not trust.is_off(sg, trust.kind(t), t["created_at"])]}
+    return {"start": start, "books": {k: account(v, start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "signals": sg, "real": real_trades(c)}
+
+def readiness(d, s, now): return [trust.ready(k, d["books"][k], d["start"], now, s, known) for k in ("you", "bot")]
 
 def overview(now=None):
     from . import tradenotes
@@ -265,7 +271,7 @@ def overview(now=None):
     with vault.engine() as e, bookdb.db() as c:
         d = collect(e, c, now); b, w = d["books"], week_start(now); pw = week_start(w - 86400); s = spy(e, d["start"], now); rc = [t for t in d["real"] if t["ret"] is not None]
         slim = lambda x: x and {"display": vault.display(x["symbol"]), "pnl": x["pnl"]}
-        out = {"generatedAt": now, "startAt": d["start"], "startCash": START, "goal": GOAL, "edge": edge(e, now), "cash": b["you"]["cash"],
+        out = {"generatedAt": now, "startAt": d["start"], "startCash": START, "goal": GOAL, "edge": edge(e, now), "cash": b["you"]["cash"], "ready": readiness(d, s, now), "signals": d["signals"],
                "books": [{"key": k, "name": n, **{x: b[k][x] for x in ("equity", "profit", "profitPct", "winRate", "drawdownPct", "line")}, "trades": len(b[k]["closed"]), "open": len(b[k]["open"]), "best": slim(b[k]["best"]), "worst": slim(b[k]["worst"]),
                           "leftOut": len(b[k]["leftOut"])} for k, n in BOOKS] + [{"key": "spy", "name": "Just holding SPY", **s, "trades": None, "open": None, "winRate": None, "best": None, "worst": None, "leftOut": 0}],
                "open": [row(t) for t in b["you"]["open"] + d["waiting"]], "closed": [row(t) for t in b["you"]["closed"][::-1][:100]], "missed": [row(t) for t in d["missed"][-10:]],
@@ -279,7 +285,7 @@ def summary(now=None):
     """Short facts for Ask SETOCX."""
     o = overview(now)
     return {"virtual_money": True, "currency": "GBP", "accounts": [{k: b[k] for k in ("name", "equity", "profit", "trades", "open", "winRate")} for b in o["books"]], "your_open_trades": [{k: t[k] for k in ("display", "direction", "mark", "filled_at")} for t in o["open"]][:10],
-            "this_week": o["weeks"][0]["text"], "rules_learned": [{k: r[k] for k in ("title", "status", "because")} for r in o["rules"]][:10], "proven_edge": o["edge"]["proven"],
+            "this_week": o["weeks"][0]["text"], "ready_for_real_money": {r["who"]: r["text"] for r in o["ready"]}, "kinds_of_ideas": [{k: s[k] for k in ("name", "off", "trades", "avgR", "past")} for s in o["signals"]], "rules_learned": [{k: r[k] for k in ("title", "status", "because")} for r in o["rules"]][:10], "proven_edge": o["edge"]["proven"],
             "forecast_record": [{"assets": g["assetClass"], "horizon": g["horizon"], "past_unseen_hit_rate": g["test"]["hitRate"], "always_up": g["test"]["alwaysUp"], "live_scored": g["live"]["calls"], "live_hit_rate": g["live"]["hitRate"]} for g in o["forecast"]["groups"]]}
 
 # ---------- background ----------

@@ -75,7 +75,7 @@ def sync(now=None):
     now = int(now or time.time())
     with _lock:
         try:
-            with vault.engine() as e, bookdb.db() as c: d = paperbook.collect(e, c, now)
+            with vault.engine() as e, bookdb.db() as c: d = paperbook.collect(e, c, now); d["ready"] = paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)
             n = _sync(d, now); _state.update(error="", at=now); return n
         except OSError as x: _state["error"] = f"The notes folder can't be written ({type(x).__name__})."; raise
 
@@ -95,6 +95,10 @@ def _sync(d, now):
         put(r["draftedAt"], f"Rule drafted: {link(rule_name(r))}")
         if r["activeFrom"]: put(r["activeFrom"], f"Rule now **active**: {link(rule_name(r))}")
         if r["endedAt"]: put(r["endedAt"], f"Rule **retired**: {link(rule_name(r))}")
+    for x in d["signals"]:
+        for a, b in x["periods"]:
+            put(a, f"**{x['name']}** switched off: this kind of idea keeps losing.")
+            if b: put(b, f"**{x['name']}** switched on again.")
     fb = forecast.board(now)
     with bookdb.db() as c:
         for r in c.execute("SELECT * FROM forecasts WHERE shown=1 AND correct IS NOT NULL ORDER BY ends_at"): put(r["ends_at"], f"Forecast for {vault.display(r['symbol'])} ({'1 day' if r['horizon'] == '1d' else '1 week'}): said {r['call']}, it went {r['outcome']}. {'Right' if r['correct'] else 'Wrong'}.")
@@ -105,6 +109,7 @@ def _sync(d, now):
         n += write("Journal", x, "\n".join([front(type="journal", date=x, tags="[journal]"), f"# {x}", "", TOP, nav, "", "## What happened"] + ([f"- {s}" for s in ev] or ["Nothing yet."]) + (["", f"## Forecasts scored: {right} of {len(fc)} right", link("Forecasts", "Forecast scoreboard")] + [f"- {s}" for s in fc] if fc else [])))
     n += write("", "Forecasts", forecast_note(fb))
     h = [front(type="home", tags="[home]"), "# SETOCX trade memory", "", TOP, "Open the graph view to see how trades, rules and days connect.", "", f"{link('Forecasts', 'Forecast scoreboard')} · {link(order[-1], 'Latest day')}", "", "## Rules"]
+    h[-1:] = ["## Ready for real money?"] + [f"- {'My choices' if r['who'] == 'you' else 'The bot'}: {r['text']}" for r in d["ready"]] + ["", "## Kinds of ideas"] + [f"- {x['name']}: **{'off' if x['off'] else 'on'}**. {x['text']}" for x in d["signals"]] + ["", "## Rules"]
     for s in ("active", "candidate", "retired"):
         rs = [r for r in rules if r["status"] == s]; h += [f"**{s.capitalize()}** ({len(rs)})"] + [f"- {link(rule_name(r))}: {r['because']}" for r in rs] + [""]
     h += ["## Latest trades"] + ([f"- {link(names[t['id']])}" + (f": {t['ret']:+.2f}%" if t["ret"] is not None and t["status"] != "open" else ": open") for t in trades[::-1][:30]] or ["No trades yet. The first note appears when a trade starts."]) + ["", "## Days"] + [f"- {link(x)}" for x in order[::-1][:30]]
