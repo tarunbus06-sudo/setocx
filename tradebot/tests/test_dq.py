@@ -136,3 +136,17 @@ def test_old_ideas_from_frozen_prices_are_tagged_and_not_counted(tmp_path):
     conn.execute("UPDATE ideas SET reasons='[]', news_ids='[]'")
     d = api.idea_from_row(conn, conn.execute("SELECT * FROM ideas WHERE id='first'").fetchone())
     assert d["dataFault"] and "frozen" in d["evidenceAgainst"][0]["text"]
+
+# ---------- the first training after the fix is labelled ----------
+def test_first_training_after_the_fix_is_labelled(tmp_path):
+    from tradebot import learn_ml
+    before, first, later = (ts(2026, 12, d, 0) for d in (20, 27, 27)); later += 7 * 86400
+    assert dq.data_note(before) is None and dq.data_note(later) is None and dq.data_note(first)["label"] == "data changed (DQ-1)"
+    res = lambda *a, **k: {"status": "insufficient data", "params": None, "cutoff": a[1]}
+    for c in (before, first, later):
+        conn = db.connect(str(tmp_path / f"{c}.db"))
+        learn.run_cutoff(conn, c, c, retrain_fn=res); learn_ml.run_cutoff(conn, c, c, retrain_fn=res)
+        a = learn.analytics_block(conn, c); got = [a["challenger"]["lastRun"]["dataNote"], learn_ml.analytics_block(conn, c)["model"]["dataNote"], *(p["dataNote"] for p in a["promotions"])]
+        assert len(got) >= 3 and all(bool(x) == (c == first) for x in got)
+        learn_ml.write_report(res(conn, c), str(tmp_path / "r.md"))
+        assert ("data changed (DQ-1)" in (tmp_path / "r.md").read_text()) == (c == first)

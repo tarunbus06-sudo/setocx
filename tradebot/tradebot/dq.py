@@ -7,6 +7,12 @@ from . import config
 MAX_DIFF = 0.005           # last close vs the second source (Kraken)
 MAX_AGE_BARS = 2           # last real trade
 
+DATA_CHANGES = [(1797724800, "data changed (DQ-1)", "Frozen exchange prices are now left out, so a shift from the week before is not learning.")]      # after the 2026-12-20 00:00 UTC run
+
+def data_note(cutoff):
+    """Label for the first weekly training after a data fix: its numbers move because the data changed."""
+    return next(({"label": l, "text": t} for ts, l, t in DATA_CHANGES if ts < cutoff <= ts + 7 * 86400), None)
+
 DDL = """
 CREATE TABLE IF NOT EXISTS second_source(symbol TEXT, ts INTEGER, close REAL, source TEXT, PRIMARY KEY(symbol, ts));
 CREATE TABLE IF NOT EXISTS dq_log(symbol TEXT, bar_ts INTEGER, reason TEXT, message TEXT, created_at INTEGER, PRIMARY KEY(symbol, bar_ts));

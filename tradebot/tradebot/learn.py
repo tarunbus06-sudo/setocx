@@ -326,7 +326,7 @@ def run_cutoff(conn, cutoff, now=None, retrain_fn=None, **kw):
     now = int(now or time.time())
     snap = snapshot_db(conn, cutoff)
     res = (retrain_fn or retrain)(conn, cutoff, **kw)
-    res["snapshot"] = snap
+    res["snapshot"] = snap; res["dataNote"] = dq.data_note(cutoff)
     cur = conn.execute("INSERT INTO challenger_runs(cutoff,kind,data_hash,params,metrics,created_at) VALUES(?,'param',?,?,?,?)",
                        (cutoff, res.get("data_hash"), json.dumps(res.get("params")), json.dumps(res, default=str), now))
     run_id = cur.lastrowid; conn.commit()
@@ -566,7 +566,7 @@ def scorecard(conn, now=None):
     last = conn.execute("SELECT * FROM challenger_runs WHERE kind='param' ORDER BY cutoff DESC LIMIT 1").fetchone()
     if last:
         m = json.loads(last["metrics"])
-        out["lastRun"] = {"cutoff": _iso(last["cutoff"]), "dataHash": last["data_hash"], "status": m.get("status"), "params": m.get("params"),
+        out["lastRun"] = {"cutoff": _iso(last["cutoff"]), "dataHash": last["data_hash"], "status": m.get("status"), "params": m.get("params"), "dataNote": m.get("dataNote"),
                           "oos": m.get("oos"), "dataAsOf": m.get("data_asof"), "fallback": m.get("fallback"), "snapshot": m.get("snapshot"),
                           "fallbackMonths": m.get("fallbackMonths"), "newsStart": _iso(m.get("newsStart"))}
     out["nextCutoff"] = _iso(last_sunday(now) + WEEK)
@@ -580,7 +580,7 @@ def scorecard(conn, now=None):
 def promotions_log(conn, limit=20):
     out = []
     for r in conn.execute("SELECT * FROM promotions ORDER BY cutoff DESC LIMIT ?", (limit,)):
-        d = json.loads(r["decision"]); d["cutoff"] = _iso(r["cutoff"]); d["kind"] = r["kind"]
+        d = json.loads(r["decision"]); d["cutoff"] = _iso(r["cutoff"]); d["dataNote"] = dq.data_note(r["cutoff"]); d["kind"] = r["kind"]
         if d.get("championAfter") and d["championAfter"].get("liveFrom"):
             d["championAfter"]["liveFrom"] = _iso(d["championAfter"]["liveFrom"])
         out.append(d)

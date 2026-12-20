@@ -15,7 +15,7 @@ import hashlib, json, os, time
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
-from . import backtest as bt, config, guardrails, learn, ranker, features
+from . import backtest as bt, config, dq, guardrails, learn, ranker, features
 
 FEATURES = ["score", "trend", "mom", "atr_pct", "cost_r", "dist_ma20", "dist_ma50", "ret_5d", "ret_20d", "vol_z", "hour", "dow", "is_crypto", "regime"]
 FEATURES_HASH = hashlib.sha256("|".join(FEATURES).encode()).hexdigest()
@@ -428,7 +428,7 @@ def run_cutoff(conn, cutoff, now=None, retrain_fn=None, **kw):
     if conn.execute("SELECT 1 FROM challenger_runs WHERE cutoff=? AND kind='ml'", (cutoff,)).fetchone():
         return None
     now = int(now or time.time())
-    res = (retrain_fn or retrain)(conn, cutoff, **kw)
+    res = (retrain_fn or retrain)(conn, cutoff, **kw); res["dataNote"] = dq.data_note(cutoff)
     version = store_model(conn, res, now)
     cur = conn.execute("INSERT INTO challenger_runs(cutoff,kind,data_hash,params,metrics,created_at) VALUES(?,?,?,?,?,?)",
                        (cutoff, "ml", res.get("data_hash"), json.dumps(res.get("params")), json.dumps(res, default=str), now))
@@ -522,7 +522,7 @@ def analytics_block(conn, now=None):
         m = json.loads(last["metrics"])
         o = m.get("oos") or {}
         n_oos = (o.get("kept") or {}).get("trades", 0)
-        out["model"] = {**(m.get("model") or {}), "cutoff": learn._iso(last["cutoff"]), "dataHash": last["data_hash"], "status": m.get("status"), "active": bool(ch)}
+        out["model"] = {**(m.get("model") or {}), "cutoff": learn._iso(last["cutoff"]), "dataHash": last["data_hash"], "status": m.get("status"), "active": bool(ch), "dataNote": m.get("dataNote")}
         out["oos"] = {"kept": o.get("kept"), "base": o.get("base"), "skipped": o.get("skipped"), "diffR": o.get("diff"), "pPaired": o.get("p_paired"), "pAbs": o.get("p_abs"),
                       "vsRandom": o.get("random"), "calibration": o.get("calibration"), "lift": o.get("lift"), "trainedMonths": m.get("trainedMonths"), "untrainedMonths": m.get("untrainedMonths"),
                       "guardrailBlocks": m.get("guardrailBlocks")}
@@ -544,7 +544,7 @@ def learn_ml_lift_criterion():
 def write_report(res, path):
     """Markdown report of one ML retrain (the first real 2020+ run is the first meaningful result)."""
     o = res.get("oos") or {}; m = res.get("model") or {}
-    L = [f"# ML meta-label challenger report, cutoff {learn._iso(res['cutoff'])}", "",
+    L = [f"# ML meta-label challenger report, cutoff {learn._iso(res['cutoff'])}", "", *([f"**{note['label']}**: {note['text']}", ""] if (note := dq.data_note(res['cutoff'])) else []),
          f"- status: {res['status']}; candidates: {res.get('candidates')}; months: {len(res.get('months') or [])}; trained months: {res.get('trainedMonths')}; excluded (untrainable) months: {res.get('untrainedMonths')}",
          f"- data hash: `{res.get('data_hash')}`; features hash: `{res.get('features_hash')}`", "",
          "| record | trades | avg R | hit rate | profit factor | max DD (R) |", "|---|---|---|---|---|---|"]
