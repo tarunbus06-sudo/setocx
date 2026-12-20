@@ -1,7 +1,7 @@
 /* SETOCX app shell + screens. Paper-only: no broker connection, no order entry. */
 (function(SX){
 const {esc,icon,card,price,pct,chg}=SX;
-const NAV=[...(window.SX_DESKTOP?[['today','Today','star'],['paper','My trades','trend']]:[]),['overview','Overview','home'],['markets','Markets','markets'],['vault','Vault','vault'],['intelligence','Intelligence','news'],['research','Research','research'],['analytics','Analytics','analytics'],['simulator','Simulator','sim'],['settings','Settings','settings']];
+const NAV=[...(window.SX_DESKTOP?[['today','Today','star'],['paper','My trades','trend'],['time','Time machine','clock']]:[]),['overview','Overview','home'],['markets','Markets','markets'],['vault','Vault','vault'],['intelligence','Intelligence','news'],['research','Research','research'],['analytics','Analytics','analytics'],['simulator','Simulator','sim'],['settings','Settings','settings']];
 const qt=new URLSearchParams(location.search).get('theme');if(qt)localStorage.setItem('sx.theme',qt);
 const S={route:'overview',feed:null,period:'1D',asset:'SPY',mTab:'stock',mQ:'',nCat:'all',nSel:null,rSel:null,rTab:'for',theme:localStorage.getItem('sx.theme')||'light',defPeriod:localStorage.getItem('sx.period')||'1D',api:localStorage.getItem('sx.api')||'',toast:''};
 const $=s=>document.querySelector(s);

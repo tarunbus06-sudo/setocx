@@ -4,7 +4,7 @@ Home.md, Trades/ (one note per trade), Rules/ (one per rule), Journal/ (one per 
 databases stay the truth. A note is rewritten only when its facts change, and everything under "## My notes" is the person's and is always kept. Nothing is ever deleted here."""
 import os, re, threading, time
 from datetime import datetime
-from . import bookdb, forecast, memory, paperbook, paths, vault
+from . import bookdb, forecast, memory, paperbook, paths, timemachine, vault
 from .paperbook import UK
 
 MINE = "## My notes"
@@ -107,13 +107,27 @@ def _sync(d, now):
         ev = [s for _, s in sorted(days[x], key=lambda y: y[0])]; right = sum(s.endswith(" Right.") for s in ev); fc = [s for s in ev if s.startswith("Forecast for")]; ev = [s for s in ev if not s.startswith("Forecast for")]
         nav = " · ".join(([link(order[i - 1], "Previous")] if i else []) + [link("Home")] + ([link(order[i + 1], "Next")] if i + 1 < len(order) else []))
         n += write("Journal", x, "\n".join([front(type="journal", date=x, tags="[journal]"), f"# {x}", "", TOP, nav, "", "## What happened"] + ([f"- {s}" for s in ev] or ["Nothing yet."]) + (["", f"## Forecasts scored: {right} of {len(fc)} right", link("Forecasts", "Forecast scoreboard")] + [f"- {s}" for s in fc] if fc else [])))
-    n += write("", "Forecasts", forecast_note(fb))
-    h = [front(type="home", tags="[home]"), "# SETOCX trade memory", "", TOP, "Open the graph view to see how trades, rules and days connect.", "", f"{link('Forecasts', 'Forecast scoreboard')} · {link(order[-1], 'Latest day')}", "", "## Rules"]
+    n += write("", "Forecasts", forecast_note(fb)); tr = timemachine.result()
+    if tr: n += write("", "Time machine", training_note(tr)) + sum(write("Old events", safe(x["name"]), event_note(x)) for x in tr["events"])
+    h = [front(type="home", tags="[home]"), "# SETOCX trade memory", "", TOP, "Open the graph view to see how trades, rules and days connect.", "", f"{link('Forecasts', 'Forecast scoreboard')} · " + (f"{link('Time machine')} · " if tr else "") + f"{link(order[-1], 'Latest day')}", "", "## Rules"]
     h[-1:] = ["## Ready for real money?"] + [f"- {'My choices' if r['who'] == 'you' else 'The bot'}: {r['text']}" for r in d["ready"]] + ["", "## Kinds of ideas"] + [f"- {x['name']}: **{'off' if x['off'] else 'on'}**. {x['text']}" for x in d["signals"]] + ["", "## Rules"]
     for s in ("active", "candidate", "retired"):
         rs = [r for r in rules if r["status"] == s]; h += [f"**{s.capitalize()}** ({len(rs)})"] + [f"- {link(rule_name(r))}: {r['because']}" for r in rs] + [""]
     h += ["## Latest trades"] + ([f"- {link(names[t['id']])}" + (f": {t['ret']:+.2f}%" if t["ret"] is not None and t["status"] != "open" else ": open") for t in trades[::-1][:30]] or ["No trades yet. The first note appears when a trade starts."]) + ["", "## Days"] + [f"- {link(x)}" for x in order[::-1][:30]]
     n += write("", "Home", "\n".join(h)); _state["notes"] = len(trades) + len(rules) + len(order) + 2; return n
+
+def event_note(x):
+    p = lambda v: "no prices stored" if v is None else f"{v:+.1f}%"
+    return "\n".join([front(type="old-event", start=x["from"], end=x["to"], result_pct=x["profitPct"], tags="[old-event]"), f"# {x['name']}", "", TOP, x["text"], "", "## What the bot did", timemachine.event_text(x), f"- Won {x['winRate'] * 100:.0f}% of its trades" if x["winRate"] is not None else "- No trades", f"- Biggest drop {x['drawdownPct']:.1f}%",
+                      f"- Best kind: {x['bestKind']['name']}, {gbp(x['bestKind']['pnl'])}" if x["bestKind"] else "- No kind of idea made money", f"- Worst kind: {x['worstKind']['name']}, {gbp(x['worstKind']['pnl'])}" if x["worstKind"] else "- No kind of idea lost money", "", "## Just holding", f"- SPY: {p(x['spy'])}", f"- Bitcoin: {p(x['btc'])}", "",
+                      "Virtual trades on old prices, without news. They never count for the paper account. " + link("Time machine")])
+
+def training_note(r):
+    L = r["lessons"]; c = [x for x in L["cells"] if x["side"]]; S = {"confirmed": "held up, used", "failed": "did not hold up, not used", "withdrawn": "withdrawn, not used"}
+    return "\n".join([front(type="time-machine", trades=r["trades"], lessons=L["confirmed"], tags="[time-machine]"), "# Time machine", "", TOP, timemachine.headline(r), "", "## Old events", "| Event | Trades | Bot | SPY | Bitcoin |", "|---|---|---|---|---|"]
+                     + [f"| {link(safe(x['name']))} | {x['trades']} | {x['profitPct']:+.1f}% | {'n/a' if x['spy'] is None else format(x['spy'], '+.1f') + '%'} | {'n/a' if x['btc'] is None else format(x['btc'], '+.1f') + '%'} |" for x in r["events"]]
+                     + ["", "## Lessons by market situation", f"Trained on ideas before July 2024 ({L['train']['n']:,} trades), then tested once on later ideas ({L['test']['n']:,} trades)."] + ([f"- **{x['name']} in a {timemachine.SITUATIONS[x['situation']].lower()}**: {'careful' if x['side'] == 'avoid' else 'better than usual'}, {x['train']['avgR']:+.2f}R in training, " + (f"{x['test']['avgR']:+.2f}R in the test" if x["test"]["avgR"] is not None else "no test trades") + f". {S[x['state']].capitalize()}." for x in c] or ["- None yet."])
+                     + ["", "R = profit or loss compared with the amount at risk. " + link("Home")])
 
 def forecast_note(b):
     pc = lambda x: "n/a" if x is None else f"{x * 100:.0f}%"; L = [front(type="forecasts", tags="[forecast]"), "# Forecast scoreboard", "", TOP, "How often SETOCX's forecasts were right. 50% is a coin. If always saying \"up\" does as well, the model adds nothing.", ""]

@@ -47,6 +47,8 @@ Paste each key in **Settings**, press **Save**, then **Test connection**. Keys a
 
 **Ready for real money?** My trades has a check that stays on "not yet" until the results hold up: at least 50 finished trades over 8 weeks, a profit that is very unlikely to be luck, more than holding SPY, no drop above 10%, and not just a few lucky trades. Passing is no promise. Kinds of ideas that keep losing are switched off and come back if they recover.
 
+**Time machine.** The bot trades its price rules again on old dates with virtual money: 15 events from the Covid crash to the coin drop of autumn 2025, next to just holding SPY or Bitcoin. It learns which kinds of ideas lost in which market situation, and uses a lesson only if it also holds on a later period kept apart from the training. You can practise too: take or skip a real old idea with the name and date hidden, then see what happened. None of this counts for the paper account or the "Ready for real money?" check.
+
 ## The Vault
 
 The **Vault** page, below Markets, follows the stocks and coins you choose: price, daily change, small chart and last update. You can add notes, group assets in collections and folders, and set price alerts. Click an asset to open it in Markets.

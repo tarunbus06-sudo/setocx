@@ -58,6 +58,7 @@ def now_iso(): return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 ABOUT = {
     "today": "First screen: the few ideas worth a look with a forecast, what the AIs think and a paper-trade card with Paper trade or Skip, plus Vault movers and alerts today.",
     "my trades": "The paper account with 10,000 pounds of virtual money: your trades, the bot's trades, a comparison with holding SPY, weekly summary, forecast scoreboard, rules learned and a log for real trades.",
+    "time machine": "The bot's virtual trades on old dates and events such as the Covid crash, what it learned for each market situation, and practice on old charts with the asset and date hidden.",
     "overview": "Main markets, the top research hypothesis and the latest news.", "markets": "Prices and charts for stocks, crypto and metals.",
     "vault": "The user's saved stocks, coins and metals, with notes, collections and price alerts.", "intelligence": "News with sentiment and short AI notes.",
     "research": "The engine's ideas with evidence for and against.", "analytics": "Results of the paper test and backtests.", "simulator": "Virtual positions with virtual money.",
@@ -92,6 +93,11 @@ def _extra(d):
         d["paper_account"] = paperbook.summary()
     except Exception:
         d["paper_account"] = None
+    try:
+        from . import timemachine as tm
+        r = tm.result(); d["training_on_past_dates"] = {"summary": tm.headline(r), "events": [tm.event_text(e) for e in r["events"]], "lessons": [tm.lesson_text(c) for c in r["lessons"]["cells"] if c["state"] == "confirmed"], "note": "Price rules only, without news. Not live results."} if r else None
+    except Exception:
+        d["training_on_past_dates"] = None
     try:
         from . import forecast
         now = int(time.time()); m = forecast.models(now); leads = {}

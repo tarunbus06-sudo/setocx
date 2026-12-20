@@ -3,7 +3,7 @@ import functools, os, threading
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from . import forecast, paperbook, paths, routes, today, tradenotes, vault
+from . import forecast, paperbook, paths, routes, timemachine, today, tradenotes, vault
 
 router = APIRouter(prefix="/api", dependencies=[Depends(routes.guard)])
 Text = Annotated[str, Field(max_length=2000)]
@@ -12,7 +12,7 @@ def friendly(fn):
     @functools.wraps(fn)
     def wrap(*a, **k):
         try: return fn(*a, **k)
-        except (paperbook.BookError, vault.VaultError) as e: raise HTTPException(e.code, e.message)
+        except (paperbook.BookError, vault.VaultError, timemachine.PracticeError) as e: raise HTTPException(e.code, e.message)
     return wrap
 
 def notes():
@@ -52,6 +52,21 @@ def get_today(): return today.overview()
 @router.get("/paper")
 @friendly
 def get_paper(): return paperbook.overview()
+
+@router.get("/training")
+@friendly
+def get_training(): return timemachine.overview()
+
+@router.get("/training/practice")
+@friendly
+def get_question(event: Annotated[str, Field(max_length=20)] | None = None): return timemachine.question(event)
+
+class Answer(BaseModel):
+    action: Literal["paper", "skip"]
+
+@router.post("/training/practice/{i}")
+@friendly
+def post_answer(i: str, b: Answer): return timemachine.answer(i, b.action)
 
 @router.post("/paper/decisions")
 @friendly

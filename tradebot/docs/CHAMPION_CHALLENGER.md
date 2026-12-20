@@ -173,3 +173,8 @@ with the newest prices. A confirmed cell is withdrawn when its latest 30 trades 
 **Not a clean first look.** The same history was used for the ML study (Amendment 2) and for the averages by kind (Amendment 7), so the locked period was already seen in total, though never by situation. A confirmed cell is a lead, not proof.
 
 **Practice on old dates.** The person can decide on replayed ideas with the asset and the date hidden. The result is shown only after the choice. The score compares the ideas taken with the ideas skipped and is kept apart from the paper account.
+
+**Result (looked at once, 2026-12-20).** 8,962 trades, -0.030R on average. Training: 5,305 trades, -0.033R. Locked: 3,358 trades, -0.016R. Five cells were picked in training: sell stocks in a calm rise (avoid), buy crypto in a calm rise and in a rough rise (prefer), sell crypto in a rough rise (avoid), buy crypto in a rough fall (avoid).
+Only the last one was confirmed: -0.115R over 275 trades in training (p 0.044), -0.200R over 215 locked trades (p 0.0015, limit 0.01). Without the cells picked as avoid, the 2,691 locked trades left made +0.010R on average, 0.026R more than all locked trades (p 0.02): about break-even, not an edge.
+
+**Clarified after a code review, before installation; the result above did not change.** The verdict on the locked period is stored and never judged again. Later replays only add the trades after 2026-12-18, and a withdrawal is final. The verdict is stored only once training and locked period have at least 1,000 trades each.

@@ -330,3 +330,97 @@ def test_spy_is_compared_only_with_prices_already_known(m):
     l = [T(str(i), SUN + i * DAY, SUN + i * DAY + 2 * H, float(r) * 5) for i, r in enumerate(GOOD[:58])]; at = m.pb.known(l[-1]); a = m.pb.account(l, SUN, at)
     go = lambda t: m.trust.ready("you", a, SUN, at, {"equity": 10000, "profit": 0, "line": [{"t": SUN, "c": 10000.0}, {"t": t, "c": 99999.0}]}, m.pb.known)["ready"]
     assert go(at - 60) and not go(at - H)                                                              # a bar that is still running at that moment is not used
+
+# ---------- time machine: virtual trades on old dates (Amendment 8) ----------
+@pytest.fixture
+def tm(m, monkeypatch):
+    from setocx_desktop import timemachine as t
+    t._cache.update(key=None, now={}); t.state.update(error="", running=False); return t
+
+def wave(n, seed=1, vol=.006):
+    r = np.random.default_rng(seed); return 100 * np.exp(np.cumsum(r.normal(0, vol, n) + .004 * np.sin(np.arange(n) / 60)))
+
+def frame(p, t0, sym=BTC):
+    o = np.concatenate([[p[0]], p[:-1]]); return pd.DataFrame({"symbol": sym, "ts": t0 + np.arange(len(p)) * H, "open": o, "high": np.maximum(o, p) * 1.002, "low": np.minimum(o, p) * .998, "close": p, "volume": 5.0 + np.arange(len(p)) % 7})
+
+def test_replay_never_uses_a_later_price(m, tm):
+    t0 = SUN - SUN % DAY; p = wave(3000); a = tm.replay({BTC: frame(p, t0)}); cut = t0 + 2000 * H
+    q = p.copy(); q[2000:] *= np.linspace(1, 3, 1000); b = tm.replay({BTC: frame(q, t0)})
+    keep = lambda l: [x for x in l if x["closed_at"] + H <= cut]
+    assert len(keep(a)) > 20 and keep(a) == keep(b) and all(x["filled_at"] >= x["t"] for x in a) and any(x["situation"] for x in a)
+
+def test_situation_uses_only_finished_days(m, tm):
+    t0 = SUN - SUN % DAY; p = wave(24 * 200); at = t0 + 150 * DAY + 5 * H; q = p.copy(); q[150 * 24:] *= .2
+    s = tm.Leader(frame(p, t0)).at(at); assert s in tm.SITUATIONS and tm.Leader(frame(q, t0)).at(at) == s
+    assert tm.Leader(frame(p, t0)).at(t0 + 30 * DAY) is None                                          # too little history: no guess
+
+def old(n, t0, step, r, sit="rough-fall", d="long", every=0):
+    rng = np.random.default_rng(int(t0 + every)); return [{"id": f"{t0}-{i}", "symbol": BTC, "asset_class": "crypto", "direction": d, "t": t0 + i * step, "filled_at": t0 + i * step, "closed_at": t0 + i * step + H, "status": "hit_stop", "ret": -1.0, "r": float(rng.normal(r, .5)), "situation": sit} for i in range(n)]
+
+def cell(L, s="rough-fall", k="crypto-long"): return next(c for c in L["cells"] if (c["situation"], c["kind"]) == (s, k))
+
+def test_a_lesson_needs_training_and_the_locked_period(m, tm):
+    a, b = old(200, tm.LOCK - 300 * DAY, DAY, -.3), lambda r, n=100: old(n, tm.LOCK + DAY, DAY, r)
+    assert cell(tm.lessons(a + b(-.3)))["state"] == "confirmed" and cell(tm.lessons(a + b(.0)))["state"] == "failed" and cell(tm.lessons(a + b(-.3, 30)))["state"] == "failed"
+    assert cell(tm.lessons(old(80, tm.LOCK - 300 * DAY, DAY, -.5) + b(-.5)))["side"] is None and cell(tm.lessons(a))["state"] == "failed"      # too few to train on; nothing to test on
+    assert cell(tm.lessons(a + b(-.3) + old(30, tm.TEST_END + DAY, DAY, .4)))["state"] == "withdrawn"
+
+def test_a_result_after_the_lock_is_not_training(m, tm):
+    x = old(1, tm.LOCK - H, DAY, -1)[0]; x["closed_at"] = tm.LOCK + DAY; assert tm.lessons([x])["train"]["n"] == 0 and tm.lessons([])["picked"] == 0
+
+@pytest.fixture
+def built(m, tm, monkeypatch):
+    t0 = SUN - SUN % DAY - 125 * DAY; put([(r.symbol, "1h", int(r.ts), r.open, r.high, r.low, r.close, r.volume, "coinbase") for r in frame(wave(24 * 125), t0).itertuples()], SUN, "coinbase")
+    res = tm.build(SUN + 8 * DAY); assert res["trades"] > 20; return tm, res
+
+def test_build_fills_only_its_own_file(m, built):
+    tm, res = built; e = eng(); assert e.execute("SELECT COUNT(*) FROM ideas").fetchone()[0] == 0 and not tm.due(SUN + 8 * DAY) and tm.due(SUN + 15 * DAY)
+    o = m.pb.overview(SUN + 8 * DAY); assert o["books"][1]["trades"] == 0 and all(s["trades"] == 0 for s in o["signals"]) and not any(r["ready"] for r in o["ready"])
+    p = tm.overview(SUN + 8 * DAY); assert p["ready"] and len(p["result"]["events"]) == 15 and str(res["trades"]) in p["headline"].replace(",", "")
+
+def test_practice_hides_the_answer_until_the_choice(m, built):
+    tm, _ = built; q = tm.question(now=SUN); s = json.dumps(q); assert not re.search(r"BTC|Bitcoin|coinbase|closed|\d{9,}", s) and "r" not in q and tm.question(now=SUN + 60)["id"] == q["id"]
+    a = tm.answer(q["id"], "skip", SUN); assert a["symbol"] == BTC and a["line"][:a["shown"]] == q["line"] and len(a["line"]) > a["shown"] and a["score"]["skipped"]["n"] == 1 and a["good"] == (a["r"] <= 0)
+    with pytest.raises(tm.PracticeError): tm.answer(q["id"], "paper", SUN)
+    assert tm.question(now=SUN)["id"] != q["id"]
+    with pytest.raises(tm.PracticeError): tm.question("nope")
+    with pytest.raises(tm.PracticeError): tm.question("covid")                                        # no prices for it in this test
+
+def test_training_routes_and_voice(m, built):
+    tm, _ = built; h = {"X-SETOCX": "1"}; r = m.c.get("/api/training"); assert r.status_code == 200 and r.json()["ready"]
+    q = m.c.get("/api/training/practice").json(); assert m.c.post(f"/api/training/practice/{q['id']}", json={"action": "buy"}, headers=h).status_code == 422
+    r = m.c.post(f"/api/training/practice/{q['id']}", json={"action": "paper"}, headers=h); assert r.status_code == 200 and r.json()["score"]["taken"]["n"] == 1
+    assert m.c.get("/api/training/practice?event=covid").status_code == 404
+    say = lambda t: m.commands.parse(t)
+    assert "Covid crash" in say("how did the bot do in the covid crash?")["answer"] and "virtual trades on old dates" in say("what did you learn from the past?")["answer"]
+    assert "Time machine" in say("open time machine")["answer"] and "time" in say("practise on old dates")["action"].values() and say("trade tesla for me")["answer"] == m.commands.NO_TRADE
+    assert tm.find_event("the tariff rebound") == "rebound" and tm.find_event("the 2022 bear market") == "bear2022" and tm.find_event("will tesla go up") is None
+
+def test_confirmed_lesson_warns_on_today_and_goes_last(m, tm, monkeypatch):
+    now = SUN; put(bars(BTC, now - H - 1200, 40, price=lambda i: 100.0), now, "coinbase"); put(bars("ETH-USD", now - H - 1200, 40, price=lambda i: 100.0), now, "coinbase")
+    idea("i1", at=now - 3 * H, score=90); idea("i2", sym="ETH-USD", d="short", stop=105.0, target=90.0, at=now - 3 * H, score=40)
+    from tradebot import api
+    monkeypatch.setattr(api.time, "time", lambda: now)
+    L = tm.lessons(old(200, tm.LOCK - 300 * DAY, DAY, -.3) + old(100, tm.LOCK + DAY, DAY, -.3)); res = {"lessons": L}
+    monkeypatch.setattr(tm, "result", lambda: res); monkeypatch.setattr(tm, "situation_now", lambda e, n: {"stock": None, "crypto": "rough-fall"})
+    o = m.today.overview(now); assert [x["symbol"] for x in o["ideas"]] == ["ETH-USD", BTC] and o["ideas"][1]["lesson"]["side"] == "avoid" and o["ideas"][0]["lesson"] is None
+    monkeypatch.setattr(tm, "result", lambda: 1 / 0); assert len(m.today.overview(now)["ideas"]) == 2                          # Today still works if the training file has a problem
+
+def test_old_events_become_linked_notes(m, built):
+    m.bookdb.start(SUN); m.notes.sync(SUN + 8 * DAY); d = m.tmp / "Trade-Memory"; t = (d / "Time machine.md").read_text(encoding="utf-8")
+    assert "[[Covid crash]]" in t and (d / "Old events" / "Covid crash.md").exists() and "[[Time machine]]" in (d / "Home.md").read_text(encoding="utf-8") and m.notes.sync(SUN + 8 * DAY) == 0
+
+def test_the_locked_period_is_judged_once(m, tm, monkeypatch):
+    monkeypatch.setattr(tm, "FREEZE_N", 50); a = old(200, tm.LOCK - 300 * DAY, DAY, -.3); t = a + old(100, tm.LOCK + DAY, DAY, -.3); l, keep = tm.once(tm.lessons(t), t, None); assert keep and cell(l)["state"] == "confirmed"
+    t2 = a + old(100, tm.LOCK + DAY, DAY, .3); assert cell(tm.once(tm.lessons(t2), t2, json.loads(json.dumps(keep)))[0])["state"] == "confirmed"          # changed old results do not change the verdict
+    t3 = t + old(30, tm.TEST_END + DAY, DAY, .5); l, keep = tm.once(tm.lessons(t3), t3, keep); assert cell(l)["state"] == "withdrawn" and l["confirmed"] == 0
+    t4 = t3 + old(30, tm.TEST_END + 40 * DAY, DAY, -.5); assert cell(tm.once(tm.lessons(t4), t4, keep)[0])["state"] == "withdrawn"                             # for good
+    monkeypatch.setattr(tm, "FREEZE_N", 1000); assert tm.once(tm.lessons(t), t, None)[1] is None
+    assert not tm.turned("prefer", [0.0] * 30) and not tm.turned("avoid", [0.0] * 30)
+
+def test_time_machine_does_not_take_over_other_questions(m, built):
+    for q in ("how do you think the election will affect stocks?", "what would the yen do, do you think?", "what did you learn from my past trades?", "how should we trade the tariff crash?", "how did bitcoin do in 2022?", "how did it do in 2023?"):
+        assert "virtual trades" not in str((m.commands.parse(q) or {}).get("answer")), q
+
+def test_training_survives_a_broken_file(m, tm, monkeypatch):
+    monkeypatch.setattr(tm, "result", lambda: 1 / 0); tm.tick(SUN); assert "ZeroDivisionError" in tm.state["error"] and not tm.state["running"] and tm._busy.acquire(blocking=False); tm._busy.release()

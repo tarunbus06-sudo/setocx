@@ -84,6 +84,7 @@ def main():
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
     threading.Thread(target=refresh_loop, daemon=True).start()
     from . import vault; threading.Thread(target=vault.loop, daemon=True).start()      # the user's saved assets: own thread, own database
+    from . import timemachine; threading.Thread(target=timemachine.loop, daemon=True).start()      # virtual trades on old dates: own thread, own database, once a week
     from . import paperbook; threading.Thread(target=paperbook.loop, daemon=True).start()      # paper account, forecasts and trade notes: own thread, own database
     threading.Timer(1.5, lambda: open_ui(f"http://127.0.0.1:{port}/")).start()
     print(f"SETOCX is running at http://127.0.0.1:{port}/  (close this window to stop it)")

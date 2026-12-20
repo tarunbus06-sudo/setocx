@@ -8,7 +8,7 @@ import re, time
 from tradebot import config, ingest
 from . import forecast, metals, odds, vault
 
-ROUTES = {"today": ("today", "today's ideas", "recommendations", "recommended"), "paper": ("my trades", "trades", "paper account", "paper trades", "paper trading", "scoreboard", "forecast scoreboard", "weekly summary", "lessons"),
+ROUTES = {"today": ("today", "today's ideas", "recommendations", "recommended"), "time": ("time machine", "the time machine", "old dates", "past training", "replay", "practice on old dates"), "paper": ("my trades", "trades", "paper account", "paper trades", "paper trading", "scoreboard", "forecast scoreboard", "weekly summary", "lessons"),
           "overview": ("overview", "home", "dashboard", "main screen", "start"), "markets": ("markets", "market", "charts"), "vault": ("vault", "saved assets"),
           "intelligence": ("intelligence", "news"), "research": ("research", "ideas", "hypotheses"), "analytics": ("analytics", "statistics", "stats", "performance"),
           "simulator": ("simulator", "simulation"), "settings": ("settings", "preferences", "options")}
@@ -222,6 +222,14 @@ def read_signals():
     return say((f"Switched off because they keep losing: {', '.join(off)}." if off else "No kind of idea is switched off yet.") + " " + " ".join(f"{x['name']}: " + (f"off after {x['offAfter']} trades, {x['trades']} tracked since" if x["off"] else f"{x['trades']} finished") + (f", {x['avgR']:+.2f}R on average." if x["trades"] else ".") for x in l)
                + f" On past prices since {w['past']['from']}, the weakest kind was {w['name'].lower()}, {w['past']['avgR']:+.2f}R per trade.")
 
+def read_training(event=None):
+    from . import timemachine as tm
+    r = tm.result()
+    if not r: return say("SETOCX is still making its virtual trades on old dates. Ask again in a few minutes.")
+    if event: return say(tm.event_text(next(e for e in r["events"] if e["key"] == event)) + " Price rules only, without news. The past does not promise the future.")
+    l = [tm.lesson_text(c) for c in r["lessons"]["cells"] if c["state"] == "confirmed"]; won = sum(e["profit"] > 0 for e in r["events"])
+    return say(f"{tm.headline(r)} It made money in {won} of {len(r['events'])} old events. " + " ".join(l))
+
 def read_paper():
     from . import paperbook
     o = paperbook.overview(); b = {x["key"]: x for x in o["books"]}; y, s = b["you"], b["spy"]; g = lambda x: f"{'up' if x >= 0 else 'down'} £{abs(x):,.2f}"
@@ -302,6 +310,13 @@ def parse(question, asset=None):
     if re.match(r"(buy|sell|short|go (long|short)|trade|invest|(place|submit|put in|make|enter) (a |an |the |my )?([a-z]+ ){0,2}(orders?|trades?|positions?)|(open|close) (a |an |the |my |all |new )+([a-z]+ ){0,2}(orders?|trades?|positions?))\b", low): return say(NO_TRADE)
     if f(r"yes|yeah|yep|no|nope|cancel|never ?mind"): return say("Nothing is waiting for a yes or no.")
     if f(r"(?:change|switch|set|pick|choose|use)\s+(?:your|the|my|a)?\s*(?:different |other |new |another |assistant'?s? )*voice(?: please)?"): return go("settings", "Pick a voice in the Ask SETOCX card.")
+    m = f(r"how (?:did|would|well did) (?:the bot|you|setocx) (?:have )?(?:do|done|perform|performed|trade|traded) (?:in|during|through|on|with) (.+)")
+    if m:
+        from . import timemachine
+        ev = timemachine.find_event(m.group(1))
+        if ev: return read_training(ev)
+    if f(r"what (?:did|have) (?:the bot|you|setocx) learn(?:ed|t)? (?:from|on|in) (?:the )?(?:past|old (?:dates|events)|past (?:dates|events)|history|time machine)"): return read_training()
+    if f(r"(?:let me |i want to |can i )?(?:practi[cs]e|train)(?: trading)? (?:on|with|in) (?:the )?(?:old|past)(?: \w+)?"): return go("time", "Opening the Time machine.")
     # look and feel
     if f(r"(?:(?:switch|change|turn|set|go|put)\s*(?:it|on|to|the)?\s*(?:to|on|into|theme to)?\s*)?(?:the\s+)?(dark|light|night|day)\s*(?:mode|theme)?(?:\s+on)?") and re.search(r"mode|theme|switch|change|turn", low):
         v = "dark" if re.search(r"dark|night", low) else "light"
@@ -357,7 +372,7 @@ def parse(question, asset=None):
     m = f(r"(?:open|go to|go|show me|show|take me to|switch to|bring up|navigate to|jump to|view|see|back to)\s+(?:back\s+)?(?:to\s+)?(.+)"); t = _clean(m.group(1) if m else s)
     t = re.sub(r"\s+(tab|section|window|view)$", "", t, flags=re.I).lower()
     for r, words in ROUTES.items():
-        if t in words: return go(r, "Opening My trades." if r == "paper" else f"Opening {r.capitalize()}.")
+        if t in words: return go(r, "Opening My trades." if r == "paper" else "Opening the Time machine." if r == "time" else f"Opening {r.capitalize()}.")
     if m and t == "metals": return go("markets", "Opening Metals.", "GLD")
     if m:
         r = resolve(t, mine, look=False)

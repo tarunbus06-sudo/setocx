@@ -5,7 +5,7 @@ import json, re, time, uuid
 import pandas as pd
 from datetime import datetime
 from tradebot import api, config, dq, learn, market, ranker
-from . import bookdb, council, forecast, memory, paperbook, review, trust, vault
+from . import bookdb, council, forecast, memory, paperbook, review, timemachine, trust, vault
 from .paperbook import UK, BookError
 
 MIN_LEFT_S = 24 * 3600
@@ -99,6 +99,11 @@ def empty_text(w, now):
     return ". ".join(parts) + "." if parts else "Every idea that passed the checks is already being tracked."
 
 # ---------- the screen ----------
+def past_lessons(e, now):
+    """(training result, today's situations). Today must also work while the old dates are still being prepared."""
+    try: return timemachine.result(), timemachine.situation_now(e, now)
+    except Exception: return None, {}
+
 OFF_TEXT = "The only ideas right now are of a kind that keeps losing, so it is switched off. You can see them below."
 def _state(d, t):
     undo = paperbook.can_undo(d, time.time())
@@ -112,7 +117,7 @@ def overview(now=None):
     now = int(now or time.time()); paperbook.settle(now); bookdb.start(now); feed = review.apply_to_feed(api.feed()); d0 = int(datetime.fromtimestamp(now, UK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     with vault.engine() as e, bookdb.db() as c:
         d = paperbook.collect(e, c, now); acct = d["books"]["you"]; act = memory.active_at(d["rules"], now); mine = {t["id"]: t for t in acct["open"]}
-        dec = {(r["symbol"], r["direction"]): r for r in c.execute("SELECT * FROM decisions WHERE status='open' OR (action='skip' AND expires_at>?) ORDER BY created_at", (now,)).fetchall()}; cards = []
+        dec = {(r["symbol"], r["direction"]): r for r in c.execute("SELECT * FROM decisions WHERE status='open' OR (action='skip' AND expires_at>?) ORDER BY created_at", (now,)).fetchall()}; cards = []; tr, sit = past_lessons(e, now)
         for group, l in (("idea", feed["ideas"]), ("near", feed["watchlist"])):
             for i in l:
                 px = None if _out(i) else paperbook.last(e, i["ticker"])
@@ -120,11 +125,13 @@ def overview(now=None):
                 good, against, every = reasons(i); r = dec.get((i["ticker"], i["direction"]))
                 ms = memory.matching(act, memory.tags({"direction": i["direction"], "asset_class": i["assetClass"], "features": features(e, i), "evidence_for": i["evidenceFor"], "evidence_against": i["evidenceAgainst"], "score": i["confidence"], "t": now}))
                 grp = "off" if group == "idea" and trust.is_off(d["signals"], (i["assetClass"], i["direction"]), now) else group
+                les = timemachine.lesson_for(tr, sit, i["assetClass"], i["direction"])
                 cards.append({"id": i["id"], "group": grp, "symbol": i["ticker"], "display": vault.display(i["ticker"]), "name": config.NAMES.get(i["ticker"], i["ticker"]), "assetClass": i["assetClass"], "direction": i["direction"], "score": i["confidence"],
-                              "horizon": i["horizon"], "why": good, "against": against, "allAgainst": every, "card": trade_card(i, px, acct), "opinions": opinions(e, i), "memory": [{k: x[k] for k in ("id", "title", "side")} for x in ms],
+                              "horizon": i["horizon"], "why": good, "against": against, "allAgainst": every, "card": trade_card(i, px, acct), "opinions": opinions(e, i), "memory": [{k: x[k] for k in ("id", "title", "side")} for x in ms], "lesson": {"side": les["side"], "text": timemachine.lesson_text(les)} if les else None,
                               "decision": _state(r, mine.get(r["id"])) if r else None, "canTrade": _left(i) - now >= MIN_LEFT_S, "createdAt": i["createdAt"]})
-        side = lambda x: 1 if any(m["side"] == "avoid" for m in x["memory"]) else -1 if x["memory"] else 0                      # an active "avoid" rule puts the idea last
-        ideas, near, off = (sorted([x for x in cards if x["group"] == g], key=side)[:5] for g in ("idea", "near", "off"))
+        side = lambda x: 1 if any(m["side"] == "avoid" for m in x["memory"]) or (x["lesson"] or {}).get("side") == "avoid" else -1 if x["memory"] else 0                      # an active "avoid" rule or past lesson puts the idea last
+        ideas, near, off = (sorted([x for x in cards if x["group"] == g], key=side) for g in ("idea", "near", "off"))
+        ideas, near, off = (l[:5] + [x for x in l[5:] if x["lesson"]] for l in (ideas, near, off))                                # a past lesson warns, it never hides an idea
         m = forecast.models(now); leads = {}; fc = {s: {h: forecast.view(s, h, forecast.make(s, h, now, m, leads=leads)) for h in forecast.H} for s in dict.fromkeys([x["symbol"] for x in ideas + near + off] + config.STOCKS + config.CRYPTO)}
         w = why(e, now) if not ideas and not off else []; ov = vault.overview(now)
         mv = sorted([a for a in ov["assets"] if a["changePct"] is not None and abs(a["changePct"]) >= 1 and (a["state"] == "ok" or a["state"] == "closed" and a["asOf"] >= d0)], key=lambda a: -abs(a["changePct"]))
