@@ -92,7 +92,7 @@ def test_key(b: KeyBody, request: Request):
 def ai_status():
     c = store.conn()
     return {"label": analysis.LABEL,
-            "nvidia": {"configured": keystore.is_set("nvidia"), "model": nim.get_model(c), "role": "Basic helper: news summaries and tags, plus a recorded second opinion that never changes the list"},
+            "nvidia": {"configured": keystore.is_set("nvidia"), "model": nim.get_model(c), "role": "Basic helper: voice assistant, AI council and backup for news summaries, plus a recorded second opinion that never changes the list"},
             "claude": {"installed": deep.claude_path() is not None, "available": review.available(), "pending": analysis.pending(c, "claude"),
                        "reviewedToday": review.reviewed_today(c), "role": "Decision-maker: verdicts, direction and evidence review"},
             "opusSettings": review.settings(c), "job": JOB}

@@ -27,7 +27,8 @@ SETOCX already works without keys, using public prices and news. The first time 
 | Key | Needed? | What it adds | Where to get it |
 |---|---|---|---|
 | Alpaca | Recommended | Better stock prices and more news | [Sign up](https://app.alpaca.markets/signup), choose the **Paper** account, then create API keys |
-| NVIDIA | Optional | Short news summaries | [Create a key](https://build.nvidia.com/settings/api-keys), then choose a model in Settings |
+| NVIDIA | Optional | Voice assistant, AI council, backup for news summaries | [Create a key](https://build.nvidia.com/settings/api-keys), then choose a model in Settings |
+| Google AI Studio | Optional | News summaries, AI council | [Create a key](https://aistudio.google.com/apikey) |
 | Finnhub | Optional | Backup news and earnings dates | [Sign up](https://finnhub.io/register) |
 
 Paste each key in **Settings**, press **Save**, then **Test connection**. Keys are kept in Windows Credential Manager on your own PC. Never share them or put them in a file.
