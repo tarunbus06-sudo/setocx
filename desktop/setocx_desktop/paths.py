@@ -13,3 +13,9 @@ def web_dir() -> pathlib.Path:
     if getattr(sys, "frozen", False):
         return pathlib.Path(sys._MEIPASS) / "web"
     return pathlib.Path(__file__).resolve().parents[2] / "setocx"
+
+def memory_dir() -> pathlib.Path:
+    """The Obsidian folder for the trade memory: SETOCX_MEMORY, else the path written in memory_path.txt next to the app (never in git), else inside the data folder."""
+    p = os.getenv("SETOCX_MEMORY"); f = pathlib.Path(__file__).resolve().parents[2] / "memory_path.txt"
+    if not p and not os.getenv("SETOCX_HOME") and not getattr(sys, "frozen", False) and f.is_file(): p = f.read_text(encoding="utf-8-sig").strip()
+    return pathlib.Path(p) if p else data_dir() / "Trade-Memory"

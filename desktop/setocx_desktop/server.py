@@ -50,6 +50,8 @@ def build_app():
         app.include_router(council_routes.router)
         from . import vault_routes
         app.include_router(vault_routes.router)
+        from . import paper_routes
+        app.include_router(paper_routes.router)
         web = paths.web_dir()
 
         @app.get("/", response_class=HTMLResponse)

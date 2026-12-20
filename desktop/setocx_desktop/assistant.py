@@ -56,7 +56,9 @@ def _idea(i, prices):
 def now_iso(): return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 ABOUT = {
-    "overview": "Start screen: main markets, the top research hypothesis and the latest news.", "markets": "Prices and charts for stocks, crypto and metals.",
+    "today": "First screen: the few ideas worth a look with a forecast, what the AIs think and a paper-trade card with Paper trade or Skip, plus Vault movers and alerts today.",
+    "my trades": "The paper account with 10,000 pounds of virtual money: your trades, the bot's trades, a comparison with holding SPY, weekly summary, forecast scoreboard, rules learned and a log for real trades.",
+    "overview": "Main markets, the top research hypothesis and the latest news.", "markets": "Prices and charts for stocks, crypto and metals.",
     "vault": "The user's saved stocks, coins and metals, with notes, collections and price alerts.", "intelligence": "News with sentiment and short AI notes.",
     "research": "The engine's ideas with evidence for and against.", "analytics": "Results of the paper test and backtests.", "simulator": "Virtual positions with virtual money.",
     "settings": "Appearance, data keys, AI choices and Opus review options.",
@@ -85,6 +87,17 @@ def _extra(d):
         d["simulator_open_positions"] = [{k: p.get(k) for k in ("symbol", "side", "qty", "entryPrice", "markPrice", "pnl")} for p in api.sim_positions() if "closedAt" not in p][:20]
     except Exception:
         d["simulator_open_positions"] = None
+    try:
+        from . import paperbook
+        d["paper_account"] = paperbook.summary()
+    except Exception:
+        d["paper_account"] = None
+    try:
+        from . import forecast
+        now = int(time.time()); m = forecast.models(now); leads = {}
+        d["forecasts"] = [{"symbol": s, "horizon": "1 day", **{k: f[k] for k in ("call", "up", "down", "hitRate", "alwaysUp")}} for s in config.STOCKS + config.CRYPTO if "call" in (f := forecast.view(s, "1d", forecast.make(s, "1d", now, m, leads=leads)))] if m else []
+    except Exception:
+        d["forecasts"] = None
     return d
 
 def read_data():
@@ -199,7 +212,7 @@ Rules:
 - about_setocx explains the app's screens and features. Use it for questions about what something is or does.
 - You cannot change anything yourself. If asked to open, add, remove or set something, say you did not understand the command and suggest "help".
 - Never tell the user to buy, sell, short, enter or place an order, and never say a trade is good or safe. For "should I take this", state the idea's facts, the Opus verdict, and that there is no proven edge yet, paper only, not financial advice.
-- Never give a chance, probability or forecast of a price going up or down. Say: ask me "will Bitcoin go up or down?" to see its past record.
+- SETOCX does forecast. For any question about where a price is going, use only "forecasts" in the data: say the call (up, down or unclear), its percentage, and the hitRate beside alwaysUp. Never make your own forecast and never say SETOCX gives no forecasts. If there is none for that asset, say: ask me "will Bitcoin go up tomorrow?".
 - Be short and sharp. Put the answer first: the key number, name, or yes/no. One or two short sentences, at most 40 words. No introduction, no repeating the question, no closing remarks. Do not add "not financial advice": the page shows it.
 - Give more only if the user asks to explain, for details or for a list, and then at most 120 words. Plain English. No markdown."""
 

@@ -3,12 +3,13 @@
 - 'go' and 'theme' happen at once. Reading (prices, alerts, Vault, simulator, news) answers from SETOCX's own data.
 - 'confirm' never changes anything here: it only describes the change. The page shows it, waits for Yes, and then uses the Vault's own routes.
 - The list has no trading, simulator, key, engine-rule or paper-test action, so none can be asked for.
-This module only reads."""
+This module only reads, except that a forecast the user asks for is saved in paper.db so it can be scored later (docs/FORECAST.md)."""
 import re, time
 from tradebot import config, ingest
-from . import metals, odds, vault
+from . import forecast, metals, odds, vault
 
-ROUTES = {"overview": ("overview", "home", "dashboard", "main screen", "start"), "markets": ("markets", "market", "charts"), "vault": ("vault", "saved assets"),
+ROUTES = {"today": ("today", "today's ideas", "recommendations", "recommended"), "paper": ("my trades", "trades", "paper account", "paper trades", "paper trading", "scoreboard", "forecast scoreboard", "weekly summary", "lessons"),
+          "overview": ("overview", "home", "dashboard", "main screen", "start"), "markets": ("markets", "market", "charts"), "vault": ("vault", "saved assets"),
           "intelligence": ("intelligence", "news"), "research": ("research", "ideas", "hypotheses"), "analytics": ("analytics", "statistics", "stats", "performance"),
           "simulator": ("simulator", "simulation"), "settings": ("settings", "preferences", "options")}
 COMMON = {"google": ("GOOGL", "stock", "Alphabet (Google)"), "facebook": ("META", "stock", "Meta Platforms"), "netflix": ("NFLX", "stock", "Netflix"), "disney": ("DIS", "stock", "Disney"),
@@ -16,7 +17,7 @@ COMMON = {"google": ("GOOGL", "stock", "Alphabet (Google)"), "facebook": ("META"
           "dogecoin": ("DOGE-USD", "crypto", "Dogecoin"), "doge": ("DOGE-USD", "crypto", "Dogecoin"), "ripple": ("XRP-USD", "crypto", "XRP"), "xrp": ("XRP-USD", "crypto", "XRP"),
           "cardano": ("ADA-USD", "crypto", "Cardano"), "litecoin": ("LTC-USD", "crypto", "Litecoin"), "chainlink": ("LINK-USD", "crypto", "Chainlink"), "avalanche": ("AVAX-USD", "crypto", "Avalanche"),
           "polkadot": ("DOT-USD", "crypto", "Polkadot")}
-HELP = ("You can say: \"open Vault\", \"show me Tesla\", \"dark mode\", \"what's Bitcoin at?\", \"will Bitcoin go up or down?\", \"read my alerts\", \"what's in my Vault?\", \"any news on Nvidia?\", \"add Netflix to my Vault\", "
+HELP = ("You can say: \"open Vault\", \"show me Tesla\", \"dark mode\", \"what's Bitcoin at?\", \"will Bitcoin go up tomorrow?\", \"which stock will go up?\", \"how is my paper account?\", \"read my alerts\", \"what's in my Vault?\", \"any news on Nvidia?\", \"add Netflix to my Vault\", "
         "\"tell me when Bitcoin goes above 70,000\", \"remove Tesla from my Vault\" or \"note on Apple: check earnings\". I ask yes or no before I change anything. I never trade.")
 NO_TRADE = "SETOCX never trades. I can show you the price or set an alert."
 
@@ -128,7 +129,11 @@ def odds_answer(text, mine, asset):
         elif rest: return None                                                 # something SETOCX does not follow, or a different question
         elif asset: r = _local(asset.lower(), mine)
         if not r: return say("Which one? Say for example \"will Bitcoin go up or down?\"")
-    sym, _, name = r; now = int(time.time()); o = odds.measure(sym, now); who = f"the {name} fund" if sym in metals.METALS and sym != "RIO" else _label(sym, name) if sym == "RIO" else name
+    sym, _, name = r; now = int(time.time()); who = f"the {name} fund" if sym in metals.METALS and sym != "RIO" else _label(sym, name) if sym == "RIO" else name
+    h = "1w" if re.search(r"\b(week|weeks|7 days|five days|5 days)\b", text) else "1d"; f = forecast.ask(sym, h, now)
+    if "call" in f: return forecast_answer(sym, who, f, text)
+    if forecast.models(now): return {**say(f"I can't forecast {who} right now. {f['why']}"), "symbol": sym}
+    o = odds.measure(sym, now)                                                                              # no trained model on this PC (it needs the long price history): the plain past count
     if "up" not in o: return {**say(f"I can't give fair odds for {who} yet. I have {o['days']} days of history and need {odds.MIN_DAYS}."), "symbol": sym}
     ch = _change(sym, quote(sym)); near = abs(o["up"] - 50) <= 5
     t = f"{o['up']}% up, {o['down']}% down for the next {'day' if sym.endswith('-USD') else 'trading day'}. " + ("That is close to a coin flip, so I can't tell you which way it goes." if near else "That is only its past record, so it can easily go the other way.")
@@ -137,6 +142,47 @@ def odds_answer(text, mine, asset):
     return {"answer": t, "action": None, "symbol": sym,
             "odds": {**o, "name": name, "ticker": vault.display(sym)},
             "note": f"Counted over {o['days']:,} days since {o['since']}. Margin: {o['low']}% to {o['high']}% up. SETOCX has no reliable edge. Not a forecast, not financial advice."}
+
+HZ = {"1d": "1 day", "1w": "1 week"}
+
+def _until(ts):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    d = datetime.fromtimestamp(ts, ZoneInfo("Europe/London")); return d.strftime("%a ") + str(d.day) + d.strftime(" %b, %H:%M UK time")
+
+def record(f):
+    """How good this forecast has been, in one sentence. The same numbers as docs/FORECAST.md."""
+    r, u = f["hitRate"], f["alwaysUp"]
+    if r is None: return "This model has made no clear calls on past days, so it has no track record."
+    return f"This model was right {r}% of the time on past days it had not seen. " + ("That beats always saying \"up\"." if f["edge"] else f"Always saying \"up\" scored {u}%, so it has no proven edge.")
+
+def forecast_answer(sym, who, f, text):
+    t = (f"Unclear for {who}: {f['up']}% up, {f['down']}% down" if f["call"] == "unclear" else f"{f['call'].capitalize()}, {f['pct']}% for {who}") + f" over the next {HZ[f['horizon']][2:]}. " + record(f)
+    if re.search(r"\b(month|year|hours?|minutes?)\b", text): t += " I forecast 1 day or 1 week ahead."
+    n = f"From {money(f['price'])} until {_until(f['endsAt'])}. Tested on {f['calls']:,} calls since {f['from']}" + ("" if f["inTest"] else ", on other assets of this type") + "."
+    if f["second"]: n += f" Second model: {f['second']['call']}" + (f", {f['second']['pct']}%" if f["second"]["call"] != "unclear" else "") + "."
+    return {"answer": t, "action": None, "symbol": sym, "note": n + " Saved, and scored when the time is up. Not financial advice.",
+            "odds": {"up": f["up"], "down": f["down"], "name": who, "ticker": vault.display(sym), "label": f"Forecast for {vault.display(sym)}, {HZ[f['horizon']]} ahead"}}
+
+_RANK = re.compile(r"\b(which|what|pick|choose|name|find|best|top|any|strongest|everything|all)\b.*\b(stocks?|shares?|coins?|crypto(s|currenc(y|ies))?|assets?|ones?|things?|will|going|forecasts?)\b|^(give me |show me |your |the |my |today'?s |make |do )*(forecasts?|predictions?)( for)?( today| tomorrow| this week| next week)?$|^(do you )?(forecast|predict)( (things|stocks?|prices?|anything|something|the market))?( for me)?$")
+
+def rank_answer(text, mine):
+    """"Which stock will go up tomorrow?": every followed asset's forecast, the highest chance first. None when the sentence names an asset or is about something else."""
+    if not _RANK.search(text) or _pick(text, mine)[0]: return None
+    now = int(time.time()); h = "1w" if re.search(r"\bweek\b", text) else "1d"; down = bool(re.search(r"\b(down|fall|falling|drop|crash|lower|lose)\b", text)) and not re.search(r"\bup\b", text)
+    kind = "crypto" if re.search(r"\b(coins?|crypto\w*)\b", text) else "stock" if re.search(r"\b(stocks?|shares?)\b", text) else None; out = []; leads = {}; m = forecast.models(now)
+    if not m or not m["models"]: return say("I can't forecast yet. The model needs the long price history and trains in the background after SETOCX starts.")
+    for s in config.STOCKS + config.CRYPTO:
+        if kind in (None, config.asset_class(s)):
+            f = forecast.make(s, h, now, m, leads=leads)
+            if "why" not in f: out.append((s, forecast.view(s, h, f)))
+    if not out: return say("I have no fresh prices right now, so I can't forecast.")
+    out.sort(key=lambda x: x[1]["pUp"] if down else -x[1]["pUp"]); one = lambda s, f: f"{config.NAMES.get(s, s)} {f['down'] if down else f['up']}%"; s, f = out[0]
+    t = f"{config.NAMES.get(s, s)} has the highest chance of going {'down' if down else 'up'} over the next {HZ[h][2:]}: {f['down'] if down else f['up']}%."
+    if len(out) > 1: t += " Then " + ", ".join(one(*x) for x in out[1:4]) + "."
+    if f["call"] == "unclear": t += " That is too close to call."
+    return {"answer": t + " " + record(f), "action": None, "symbol": s, "note": f"Chance of going {'down' if down else 'up'}. Tested on {f['calls']:,} calls since {f['from']}. Differences of 1% or 2% mean very little. Not financial advice.",
+            "odds": {"up": f["up"], "down": f["down"], "name": config.NAMES.get(s, s), "ticker": vault.display(s), "label": f"Forecast for {vault.display(s)}, {HZ[h]} ahead"}}
 
 # ---------- answers ----------
 def say(text): return {"answer": text, "action": None}
@@ -165,6 +211,11 @@ def read_sim():
     p = [x for x in api.sim_positions() if "closedAt" not in x]; a = api.sim_account()
     t = f"{money(a['equity'])} of virtual money, {len(p)} open position{'s' if len(p) != 1 else ''}"
     return say(t + (": " + "; ".join(f"{x['side']} {x['qty']:g} {vault.display(x['symbol'])}, {'up' if x['pnl'] >= 0 else 'down'} ${abs(x['pnl']):,.2f}" for x in p[:8]) if p else "") + ".")
+
+def read_paper():
+    from . import paperbook
+    o = paperbook.overview(); b = {x["key"]: x for x in o["books"]}; y, s = b["you"], b["spy"]; g = lambda x: f"{'up' if x >= 0 else 'down'} £{abs(x):,.2f}"
+    return say(f"Your paper account has £{y['equity']:,.2f} of virtual money, {g(y['profit'])}. {y['trades']} finished, {y['open']} open. The bot is {g(b['bot']['profit'])} and holding SPY is {g(s['profit'])}. This week: {o['weeks'][0]['text']}")
 
 def read_news(sym, name):
     from tradebot import api, db
@@ -237,6 +288,7 @@ def parse(question, asset=None):
     if not s: return None
     f = lambda p: re.fullmatch(p, s, re.I)
     if f(r"help|what can (i|you) (do|say|ask)( here| for me)?|what (commands|things) (can i|do you).*|how do(es)? (you|this) work"): return say(HELP)
+    if f(r"(?:open|show|show me|go to|see|view)\s+my (?:paper )?trades"): return go("paper", "Opening My trades.")
     if re.match(r"(buy|sell|short|go (long|short)|trade|invest|(place|submit|put in|make|enter) (a |an |the |my )?([a-z]+ ){0,2}(orders?|trades?|positions?)|(open|close) (a |an |the |my |all |new )+([a-z]+ ){0,2}(orders?|trades?|positions?))\b", low): return say(NO_TRADE)
     if f(r"yes|yeah|yep|no|nope|cancel|never ?mind"): return say("Nothing is waiting for a yes or no.")
     if f(r"(?:change|switch|set|pick|choose|use)\s+(?:your|the|my|a)?\s*(?:different |other |new |another |assistant'?s? )*voice(?: please)?"): return go("settings", "Pick a voice in the Ask SETOCX card.")
@@ -265,6 +317,9 @@ def parse(question, asset=None):
         if x: return alert(x.group(1), "above" if re.search(r"\brises to\b", body, re.I) else "below" if re.search(r"\b(falls|drops) to\b", body, re.I) else None, _value(x, 2), mine)
     if m or re.match(r"(set|create|make|add) (an? )?(price )?alert", low): return say("Tell me the asset and the price, for example \"tell me when Bitcoin goes above 70,000\".")
     # reading
+    if not _PAST.search(low) and (_WAY.search(low) or _RANK.search(low) and re.search(r"forecast|predict", low)):
+        r = rank_answer(low, mine)
+        if r: return r
     if _WAY.search(low) and _AHEAD.search(low) and not _PAST.search(low):
         r = odds_answer(low, mine, asset)
         if r: return r
@@ -274,6 +329,7 @@ def parse(question, asset=None):
     if f(r"(?:(?:read|show|list|check|tell me|what are|what's|do i have(?: any)?|any)\s*(?:me\s+)?)?(?:out\s+)?(?:all\s+)?(?:of\s+)?(?:my\s+|the\s+|any\s+)?(?:price\s+)?alerts"): return read_alerts()
     if f(r"(?:what's|what is|read|list|tell me what's|what do i have|show me what's)\s+(?:is\s+)?(?:in\s+)?(?:my\s+|the\s+)(?:vault|saved assets)|how is my vault(?: doing)?|what(?:'s| is) saved(?: in my vault)?"): return read_vault()
     if f(r"(?:how is|how's|what's in|read|check|list)\s+(?:my\s+|the\s+)simulator(?:\s+doing)?|(?:what|which|do i have any|any)\s+(?:are my\s+|simulator\s+)?open (?:simulator )?positions(?: do i have)?|(?:my\s+)?(?:simulator|open) positions"): return read_sim()
+    if f(r"(?:how is|how's|how are|read|check|what's in|show me how)\s+(?:my\s+|the\s+)?(?:paper (?:account|trades?|trading|money)|virtual (?:account|trades?|money)|trades)(?:\s+doing)?|(?:am i|is the bot)(?: winning| beating (?:the bot|me|spy|the market))"): return read_paper()
     m = f(r"(?:(?:is there\s+)?any|what's the|what is the|show me|read me|read|latest|give me|get)?\s*(?:the\s+)?(?:latest\s+|new\s+|recent\s+)?(?:news|headlines)\s+(?:on|about|for)\s+(.+)")
     if m:
         r = resolve(m.group(1), mine, look=False)
@@ -288,7 +344,7 @@ def parse(question, asset=None):
     m = f(r"(?:open|go to|go|show me|show|take me to|switch to|bring up|navigate to|jump to|view|see|back to)\s+(?:back\s+)?(?:to\s+)?(.+)"); t = _clean(m.group(1) if m else s)
     t = re.sub(r"\s+(tab|section|window|view)$", "", t, flags=re.I).lower()
     for r, words in ROUTES.items():
-        if t in words: return go(r, f"Opening {r.capitalize()}.")
+        if t in words: return go(r, "Opening My trades." if r == "paper" else f"Opening {r.capitalize()}.")
     if m and t == "metals": return go("markets", "Opening Metals.", "GLD")
     if m:
         r = resolve(t, mine, look=False)

@@ -1,0 +1,265 @@
+"""Phase 1: paper account, Today, forecasts, trade memory, Obsidian notes, real-trade log. Prices here are made up for the tests. No test uses the network."""
+import json, re, time
+import numpy as np, pandas as pd
+import pytest
+from test_desktop import env  # noqa: F401
+from test_vault import v, eng, bars, put, SUN, FRI, H  # noqa: F401
+
+DAY = 86400
+BTC = "BTC-USD"
+
+@pytest.fixture
+def m(v, monkeypatch):
+    from setocx_desktop import bookdb, commands, forecast, memory, paperbook, paths, today, tradenotes
+    class M: pass
+    M.c, M.vault, M.tmp = v; M.bookdb, M.commands, M.forecast, M.memory, M.pb, M.paths, M.today, M.notes = bookdb, commands, forecast, memory, paperbook, paths, today, tradenotes
+    monkeypatch.setattr(M.paths, "memory_dir", lambda: M.tmp / "Trade-Memory"); paperbook._rules.update(key=None, rules=[]); today._why.update(key=None, data=None)
+    from setocx_desktop import paper_routes
+    monkeypatch.setattr(paper_routes, "notes", lambda: None)
+    return M
+
+def idea(i, sym=BTC, strategy="champion", d="long", entry=100.0, stop=95.0, target=110.0, at=0, exp=None, filled=None, closed=None, status="open", r=None, ret=None, score=50, feats=None, xp=None):
+    cls = "crypto" if sym.endswith("-USD") else "stock"
+    c = eng(); row = {"id": i, "symbol": sym, "asset_class": cls, "direction": d, "entry": entry, "stop": stop, "target": target, "created_at": at, "expires_at": exp or at + 5 * DAY, "strategy": strategy, "status": status, "filled_at": filled, "closed_at": closed,
+        "r_multiple": r, "return_pct": ret, "exit_price": xp, "score": score, "hypothesis": "Test idea", "horizon": "1-3 days", "signal": "buy", "evidence_for": json.dumps([{"kind": "trend", "text": "SMA10 above SMA30 by 1.2%", "value": .5}]),
+        "evidence_against": json.dumps([]), "reasons": "[]", "news_ids": "[]", "risk": "{}", "risk_reward": 2.0, "data_as_of": at, "features": json.dumps(feats or {"rsi": 55.0, "vol_ratio": 1.0, "ret_24": 0.01})}
+    have = {x[1] for x in c.execute("PRAGMA table_info(ideas)")}; row = {k: x for k, x in row.items() if k in have}
+    c.execute(f"INSERT INTO ideas({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values())); c.commit()
+
+T = lambda i, f, c, ret, **k: {"id": i, "who": "bot", "symbol": BTC, "asset_class": "crypto", "direction": "long", "fill": 100.0, "stop": 95.0, "target": 110.0, "filled_at": f, "closed_at": c, "ret": ret, "r": ret and ret / 5, "status": "hit_stop" if ret and ret < 0 else "hit_target", "mark": None, "tags": {}, **k}
+
+# ---------- money ----------
+def test_stake_risks_half_a_percent_and_never_more_than_a_quarter(m):
+    s = m.pb.risk_share(100, 95, "crypto"); assert s == pytest.approx(.05 + .003 + .0005)
+    assert m.pb.stake(10000, 10000, s) * s == pytest.approx(50, abs=.01)
+    assert m.pb.stake(10000, 10000, .001) == 2500 and m.pb.stake(10000, 300, .001) == 300 and m.pb.stake(10000, -5, .01) == 0
+
+def test_account_replays_in_order_and_adds_up(m):
+    a = m.pb.account([T("b", 200, 300, -5.35), T("a", 100, 250, 9.7)], 50, 400)
+    assert [t["id"] for t in a["closed"]] == ["a", "b"] and a["equity"] == pytest.approx(10000 + sum(t["pnl"] for t in a["closed"]), abs=.01) and a["closed"][1]["pnl"] == pytest.approx(-50, abs=.6)
+    assert a["winRate"] == .5 and a["best"]["id"] == "a" and a["worst"]["id"] == "b" and a["drawdownPct"] < 0
+    ts = [x["t"] for x in a["line"]]; assert ts == sorted(set(ts))                                  # the chart needs rising, unique times
+    o = m.pb.account([T("x", 100, None, None, mark=2.0)], 50, 400); assert o["open"][0]["pnl"] > 0 and o["equity"] > 10000 and o["cash"] < 10000
+
+def test_no_free_cash_means_left_out_not_borrowed(m):
+    a = m.pb.account([T(str(i), 100 + i, None, None, stop=99.9, mark=0.0) for i in range(8)], 50, 400)
+    assert len(a["open"]) == 4 and len(a["leftOut"]) == 4 and a["cash"] >= 0
+
+# ---------- a paper trade from click to result ----------
+def flow(m, monkeypatch, path, now=SUN):
+    put(bars(BTC, now - H - 1200, 40, price=lambda i: 100.0), now, "coinbase"); idea("i1", at=now - 3 * H)
+    from tradebot import api
+    monkeypatch.setattr(api.time, "time", lambda: now); m.bookdb.start(now)
+    i = m.today.decide("i1", "paper", now=now); t0 = now - now % H + H
+    assert m.pb.overview(now)["open"][0]["filled_at"] is None
+    rows = [(BTC, "1h", t0 + k * H, *x, 5.0, "coinbase") for k, x in enumerate(path)]; put(rows, now + len(path) * H, "coinbase"); return i, t0
+
+def test_paper_trade_uses_the_next_real_price_and_stops_by_itself(m, monkeypatch):
+    i, t0 = flow(m, monkeypatch, [(102, 103, 101, 102), (102, 102.5, 96, 97), (97, 98, 96, 97)]); o = m.pb.overview(t0 + 4 * H); t = o["closed"][0]
+    assert t["fill"] == 102 and t["filled_at"] == t0 and t["stop"] == 97 and t["target"] == 112 and t["status"] == "hit_stop" and t["ret"] < -100 * 5 / 102          # worse than the plain 5 points: costs and slippage
+    assert o["books"][0]["trades"] == 1 and o["books"][0]["profit"] == pytest.approx(-50, abs=1.5) and "hit the stop" in t["lesson"].lower()
+    with pytest.raises(m.pb.BookError): m.pb.undo(i)                                                  # a result can't be taken back
+    put([(BTC, "1h", t0 + H, 500, 500, 500, 500, 5.0, "coinbase")], t0, "coinbase"); assert m.pb.overview(t0 + 9 * H)["closed"][0]["ret"] == t["ret"]               # frozen
+
+def test_same_simulator_as_the_engine(m, monkeypatch):
+    _, t0 = flow(m, monkeypatch, [(102, 103, 101, 102), (102, 114, 101, 113)]); from tradebot import paper
+    c = eng(); c.execute("UPDATE ideas SET created_at=? WHERE id='i1'", (SUN,)); c.commit(); paper.settle(c, t0 + 4 * H); c.commit(); r = c.execute("SELECT * FROM ideas WHERE id='i1'").fetchone(); t = m.pb.overview(t0 + 4 * H)["closed"][0]
+    assert (t["status"], t["ret"], t["r"]) == (r["status"], r["return_pct"], r["r_multiple"]) and t["status"] == "hit_target"
+
+def test_skip_is_followed_but_costs_nothing(m, monkeypatch):
+    put(bars(BTC, SUN - H - 1200, 40, price=lambda i: 100.0), SUN, "coinbase"); idea("i1", at=SUN - 3 * H); from tradebot import api; monkeypatch.setattr(api.time, "time", lambda: SUN)
+    i = m.today.decide("i1", "skip", "Too risky", SUN)
+    with pytest.raises(m.pb.BookError) as e: m.today.decide("i1", "paper", now=SUN)
+    assert e.value.code == 409
+    t0 = SUN - SUN % H + H; put([(BTC, "1h", t0, 100, 101, 90, 91, 5.0, "coinbase"), (BTC, "1h", t0 + H, 91, 92, 90, 91, 5.0, "coinbase")], SUN, "coinbase"); o = m.pb.overview(t0 + 3 * H)
+    assert o["skips"][0]["ret"] < 0 and o["skips"][0]["reason"] == "Too risky" and o["books"][0]["equity"] == 10000 and "would have lost" in o["weeks"][0]["text"] or o["weeks"][1]["text"]
+
+def test_bad_ideas_cannot_be_traded(m, monkeypatch):
+    put(bars(BTC, SUN - H - 1200, 40, price=lambda i: 100.0), SUN, "coinbase"); from tradebot import api; monkeypatch.setattr(api.time, "time", lambda: SUN)
+    idea("late", at=SUN - 3 * H, exp=SUN + 5 * H); idea("chal", strategy="challenger", at=SUN - 3 * H)
+    for i in ("late", "chal", "nope", "w-BTC-USD-long-1"):
+        with pytest.raises(m.pb.BookError): m.today.decide(i, "paper", now=SUN)
+    ids = {x["id"] for x in m.today.overview(SUN)["ideas"]}; assert "chal" not in ids                # a challenger's idea is never shown
+
+def test_engine_database_is_never_written(m, monkeypatch):
+    flow(m, monkeypatch, [(102, 103, 101, 102)]); snap = lambda: [tuple(r) for t in ("ideas", "candles", "watchlist") for r in eng().execute(f"SELECT * FROM {t}")]; a = snap()
+    m.today.overview(SUN + 2 * H); m.pb.overview(SUN + 2 * H); m.notes.sync(SUN + 2 * H); assert snap() == a
+    import pathlib, setocx_desktop
+    for n in ("paperbook", "today", "forecast", "memory", "bookdb", "tradenotes", "paper_routes"):
+        s = (pathlib.Path(setocx_desktop.__file__).parent / (n + ".py")).read_text(encoding="utf-8"); assert "db.connect" not in s and "edb.connect" not in s and "place_order" not in s and "requests" not in s
+
+def test_spy_line_and_bot_accounts(m):
+    put(bars("SPY", FRI - 600, 60, price=lambda i: 500 + i, src="alpaca-iex"), FRI, "alpaca-bars"); st = FRI - 40 * H
+    idea("b1", at=st + H, filled=st + 2 * H, closed=st + 9 * H, status="hit_target", r=1.9, ret=9.7, xp=110); idea("b0", at=st - 9 * H, filled=st - 8 * H, closed=st + H, status="hit_target", r=1.9, ret=9.7)
+    m.bookdb.start(st); b = {x["key"]: x for x in m.pb.overview(FRI)["books"]}
+    assert b["bot"]["trades"] == 1 and b["bot"]["profit"] > 0 and b["opus"]["trades"] == 0 and b["council"]["trades"] == 0 and b["memory"]["trades"] == 1         # an idea from before the start does not count
+    assert b["spy"]["profit"] > 0 and [k for k in b] == ["you", "bot", "opus", "council", "memory", "spy"]
+
+def test_a_started_trade_cannot_be_cancelled_before_its_price_arrives(m, monkeypatch):
+    i, t0 = flow(m, monkeypatch, []); m.pb.settle(t0 + 2400)
+    with pytest.raises(m.pb.BookError) as e: m.pb.undo(i, t0 + 2400)                                # the hour has begun, its bar is not stored yet
+    assert e.value.code == 409; m.pb.undo(i, SUN + 60); assert m.pb.overview(SUN + 60)["open"] == []
+    assert m.pb.starts(SUN, "crypto") == t0 and time.gmtime(m.pb.starts(SUN, "stock"))[:5] == (2026, 12, 21, 14, 0) and m.pb.starts(FRI, "stock") == FRI - FRI % H + H
+
+def test_money_from_a_trade_is_free_only_when_its_hour_is_over(m):
+    a = m.pb.account([T("a", 0, 5 * H, 9.7, stop=99.99), T("b", 5 * H, None, None, stop=99.99, mark=0.0), T("c", 6 * H, None, None, stop=99.99, mark=0.0)], 0, 9 * H); s = {t["id"]: t["stake"] for t in a["open"]}
+    assert s["b"] == 2500 and s["c"] > 2500
+
+# ---------- Today ----------
+def test_empty_list_says_why(m, monkeypatch):
+    from tradebot import api; monkeypatch.setattr(api.time, "time", lambda: SUN); put(bars("AAPL", SUN - 40 * H, 200, src="alpaca-iex"), SUN, "alpaca-bars"); put(bars(BTC, SUN - H - 1200, 200, price=lambda i: 100 + (i % 2)), SUN, "coinbase")
+    d = m.today.overview(SUN); assert d["ideas"] == [] and "The US market is closed" in d["empty"] and "Monday at 14:30 UK time" in d["empty"] and "BTC:" in d["empty"]
+    assert not d["edge"]["proven"] and "No proven edge yet" in d["edge"]["text"]
+
+def test_today_card_numbers(m, monkeypatch):
+    from tradebot import api; monkeypatch.setattr(api.time, "time", lambda: SUN); put(bars(BTC, SUN - H - 1200, 60, price=lambda i: 200.0), SUN, "coinbase"); idea("i1", at=SUN - 3 * H)
+    x = m.today.overview(SUN)["ideas"][0]; c = x["card"]; assert (c["entry"], c["stop"], c["target"]) == (200, 195, 210) and c["risk"] == pytest.approx(50, abs=.01) and x["why"] == "The short-term trend is up."
+    assert x["opinions"]["council"] == "Not asked yet" and x["opinions"]["agree"] is None and x["canTrade"]
+
+def test_plain_english(m):
+    p = m.today.plain; assert p("+2.1% over the last 24 bars") == "It has risen 2.1% over the last 24 trading hours" and p("3 negative headline(s) in 48h point the other way") == "3 recent headlines point the other way" and p("something new") == "something new"
+
+# ---------- forecasts ----------
+def history(sym, n=900, seed=0, end=SUN, up=.5):
+    r = np.random.default_rng(seed); d0 = end // DAY * DAY - 9 * H; p = 100.0; rows = []
+    for i in range(n, 0, -1): p *= 1 + (.01 if r.random() < up else -.01); rows.append((sym, "1h", d0 - i * DAY, p, p, p, p, 5.0, "coinbase"))
+    return rows
+
+def fake(p=.54, hit=.52, up=.52, cut=None):
+    t = {"days": 5000, "calls": 4000, "hits": int(4000 * hit), "hitRate": hit, "low": hit - .015, "high": hit + .015, "brier": .25, "alwaysUp": up, "upCalls": 4000, "downCalls": 0}
+    g = {"A": {"class": p, "sym": {}}, "B": {"w": [0.0] * 8, "mu": [0.0] * 7, "sd": [1.0] * 7}, "champion": "A", "brierGain": 0, "p": .9, "trainDays": 5000, "from": "2022-01-01", "to": "2026-11-30", "test": {"A": t, "B": t}}
+    return {"version": "forecast-v1", "cutoff": cut or "2026-12-01", "trainedAt": 0, "models": {f"{c}|{h}": g for c in ("stock", "crypto") for h in ("1d", "1w")}}
+
+def use(m, monkeypatch, f): monkeypatch.setattr(m.forecast, "models", lambda now=None, fit=False: f)
+
+def test_walk_forward_never_sees_the_future(m):
+    F = m.forecast; days = pd.date_range("2020-01-01", "2023-06-30"); r = np.random.default_rng(1); n = len(days)
+    t = pd.DataFrame({"day": days, "symbol": "X", **{k: r.normal(size=n) for k in F.COLS}, "y_1d": r.integers(0, 2, n).astype(float), "known_1d": days + pd.Timedelta(days=1)})
+    a = F.walk(t, "1d", "2022-01-01"); cut = pd.Timestamp("2022-09-01"); b = t.copy(); b.loc[b["day"] >= cut, "y_1d"] = 1 - b["y_1d"]; b = F.walk(b, "1d", "2022-01-01")
+    x, y = a[a["day"] < cut], b[b["day"] < cut]; assert len(x) and np.allclose(x["A"], y["A"]) and np.allclose(x["B"], y["B"])                                # changing later results changes no earlier forecast
+    assert not np.allclose(a[a["day"] >= "2023-01-01"]["A"], b[b["day"] >= "2023-01-01"]["A"])
+
+def test_challenger_wins_only_when_it_is_really_better(m):
+    F = m.forecast; r = np.random.default_rng(2); n = 1500; y = r.integers(0, 2, n).astype(float); d = pd.DataFrame({"day": pd.date_range("2020-01-01", periods=n), "y_1d": y, "A": .5})
+    assert F.better(d.assign(B=.5 + (y - .5) * .2), "1d")[1] < .01 and F.better(d.assign(B=.5 + r.normal(0, .05, n)), "1d")[1] > .05
+
+def test_training_on_real_shape_and_monthly_log(m):
+    put(history(BTC, 1800, 1), SUN, "coinbase"); put(history("ETH-USD", 1800, 2), SUN, "coinbase"); x = m.forecast.models(SUN, fit=True); assert {"crypto|1d", "crypto|1w"} <= set(x["models"])
+    g = x["models"]["crypto|1d"]; assert g["to"] < "2026-12-01" and g["champion"] in "AB" and 0 < g["test"]["A"]["alwaysUp"] < 1
+    with m.bookdb.db() as c: assert len(m.bookdb.get(c, "forecast_log")) == 1
+    assert m.forecast.models(SUN + 60, fit=True)["trainedAt"] == x["trainedAt"]                       # once a month, not every minute
+
+def test_forecast_is_saved_first_and_scored_later(m, monkeypatch):
+    use(m, monkeypatch, fake()); put(bars(BTC, SUN - H - 1200, 60, price=lambda i: 100.0), SUN, "coinbase"); F = m.forecast
+    f = F.ask(BTC, "1d", SUN); assert (f["call"], f["pct"], f["hitRate"], f["alwaysUp"], f["edge"]) == ("up", 54, 52, 52, False) and f["endsAt"] == SUN + DAY
+    assert F.score(SUN + DAY + 600) == 0                                                               # not before its time
+    put(bars(BTC, SUN + DAY - H - 1200, 23, price=lambda i: 90.0), SUN, "coinbase"); assert F.score(SUN + DAY + 2 * H) == 1
+    r = F.board(SUN + DAY + 2 * H)["recent"][0]; assert r["outcome"] == "down" and r["correct"] == 0 and r["endPrice"] == 90
+
+def test_forecast_without_a_price_is_void_not_guessed(m, monkeypatch):
+    use(m, monkeypatch, fake()); put(bars(BTC, SUN - H - 1200, 60, price=lambda i: 100.0), SUN, "coinbase"); m.forecast.ask(BTC, "1d", SUN)
+    assert m.forecast.score(SUN + DAY + H) == 0 and m.forecast.score(SUN + 5 * DAY) == 1; r = m.forecast.board(SUN + 5 * DAY)["recent"][0]; assert r["outcome"] == "void" and r["correct"] is None
+
+def test_automatic_forecasts_once_a_day_and_board(m, monkeypatch):
+    use(m, monkeypatch, fake()); put(bars(BTC, SUN - H - 1200, 60, price=lambda i: 100.0), SUN, "coinbase"); F = m.forecast
+    assert F.issue(SUN) == 2 and F.issue(SUN + 300) == 0
+    put(bars(BTC, SUN + DAY - H - 1200, 23, price=lambda i: 110.0), SUN + DAY, "coinbase"); F.score(SUN + DAY + 2 * H); g = next(x for x in F.board(SUN + DAY + 2 * H)["groups"] if x["assetClass"] == "crypto" and x["horizon"] == "1d")
+    assert g["live"]["calls"] == 1 and g["live"]["hitRate"] == 1 and not g["live"]["enough"]
+
+def test_end_price_waits_for_the_right_hour(m):
+    put(bars(BTC, SUN - 2 * H - 1200, 30, price=lambda i: 100.0 + i), SUN, "coinbase"); F = m.forecast; assert F.end_price(BTC, SUN, SUN + H) is None and F.end_price(BTC, SUN, SUN + 4 * H) == 129
+    end = FRI - FRI % H + 5 * H; put([("AAPL", "1h", end - 1800 - k * H, 1, 1, 1, 50.0 + k, 5.0, "yahoo") for k in range(5)], end, "yahoo"); assert F.end_price("AAPL", end, end + H) == 50
+
+def test_stock_record_starts_from_a_close(m, monkeypatch):
+    use(m, monkeypatch, fake()); put(bars("AAPL", FRI - 600, 60, src="alpaca-iex"), FRI, "alpaca-bars"); assert m.forecast.issue(FRI) == 0
+    sat = FRI - FRI % H + 12 * H; put(bars("AAPL", FRI - FRI % H + 4 * H, 60, src="alpaca-iex"), sat, "alpaca-bars"); assert m.forecast.issue(sat) == 2
+
+def test_no_history_is_not_retrained_every_minute(m, monkeypatch):
+    n = []; monkeypatch.setattr(m.forecast, "train", lambda now: n.append(1) or {"models": {}}); [m.forecast.models(SUN + k * 60, fit=True) for k in range(5)]; assert len(n) == 1
+
+def test_old_price_gives_a_reason_not_a_number(m, monkeypatch):
+    use(m, monkeypatch, fake()); put(bars(BTC, SUN - 30 * H, 60, price=lambda i: 100.0), SUN, "coinbase"); f = m.forecast.ask(BTC, "1d", SUN); assert "call" not in f and "old" in f["why"]
+
+@pytest.mark.parametrize("q", ["can you pick a stock that will rise tomorrow", "which stock will go up tomorrow?", "pick a stock that will rise tomorrow", "what will go up tomorrow?", "forecast", "can you forecast things?", "what's the best crypto that will go up next week"])
+def test_asked_for_a_pick_it_answers(m, monkeypatch, q):
+    now = int(time.time()); use(m, monkeypatch, fake()); put(bars(BTC, now - H - 600, 60, price=lambda i: 100.0), now, "coinbase"); monkeypatch.setattr(m.commands.forecast, "make", lambda s, h, n=None, mm=None, q=None, leads=None: {"A": .54, "shown": "A", "pUp": .54, "call": "up", "endsAt": n + DAY, "price": 100.0, "priceAt": n, "test": fake()["models"]["stock|1d"]["test"]["A"], "from": "2022-01-01", "to": "", "champion": "A", "inTest": True})
+    r = m.commands.parse(q); assert "highest chance of going up" in r["answer"] and "54%" in r["answer"] and "right 52% of the time" in r["answer"] and "no proven edge" in r["answer"] and r["action"] is None
+
+def test_will_it_go_up_gives_call_chance_and_hit_rate(m, monkeypatch):
+    now = int(time.time()); use(m, monkeypatch, fake()); put(bars(BTC, now - H - 600, 60, price=lambda i: 100.0), now, "coinbase"); r = m.commands.parse("will bitcoin go up tomorrow?")
+    assert r["answer"].startswith("Up, 54% for Bitcoin over the next day.") and "right 52% of the time" in r["answer"] and r["odds"]["up"] == 54 and "Forecast for BTC" in r["odds"]["label"] and "Not financial advice" in r["note"]
+    assert "next week" in m.commands.parse("will bitcoin fall next week?")["answer"]
+    use(m, monkeypatch, fake(.505)); assert m.commands.parse("will bitcoin go up?")["answer"].startswith("Unclear for Bitcoin")
+    with m.bookdb.db() as c: assert c.execute("SELECT COUNT(*) FROM forecasts WHERE kind='ask'").fetchone()[0] >= 2
+
+def test_no_wording_left_that_refuses_to_forecast():
+    from setocx_desktop import assistant
+    assert "SETOCX does forecast" in assistant.SYSTEM and "Never give a chance" not in assistant.SYSTEM
+
+@pytest.mark.parametrize("q,r", [("open today", "today"), ("open my trades", "paper"), ("my trades", "paper"), ("show me the scoreboard", "paper"), ("go home", "overview")])
+def test_new_screens_by_voice(m, q, r): assert m.commands.parse(q)["action"]["route"] == r
+
+def test_voice_still_never_trades(m):
+    for q in ("paper trade bitcoin", "open a trade on tesla", "buy bitcoin", "place a paper trade"):
+        a = m.commands.parse(q); assert not a or not a["action"]
+
+# ---------- trade memory ----------
+def tr(i, r, sign, ev=True, t=None): return {"id": f"t{i}", "t": (t or i) * 30000, "done": (t or i) * 30000 + 500, "r": r, "tags": {"chasing": sign}, "evidence": ev}
+
+def test_one_trade_is_only_a_candidate(m):
+    r = m.memory.replay([tr(1, -1, True)]); assert [(x["id"], x["status"], x["trades"]) for x in r] == [("avoid-chasing", "candidate", 0)] and m.memory.active_at(r, 10 ** 9) == []
+
+def test_rule_needs_later_evidence_then_retires(m):
+    rg = np.random.default_rng(0); l = [tr(0, -1, True, t=1)] + [tr(i, float(rg.normal(-1 if i % 2 else 1, .3)), bool(i % 2)) for i in range(2, 140)]; r = m.memory.replay(l)[0]
+    assert r["status"] == "active" and r["trades"] >= 30 and r["activeFrom"] > l[30]["done"] and r["checks"][0]["p"] < m.memory.P_MAX
+    r2 = m.memory.replay(l + [tr(i, float(rg.normal(1 if i % 2 else -1, .3)), bool(i % 2)) for i in range(140, 300)])[0]; assert r2["status"] == "retired" and r2["endedAt"] > r2["activeFrom"]
+    assert m.memory.active_at([r2], r2["activeFrom"] + 1) and not m.memory.active_at([r2], r2["endedAt"])
+
+def test_a_few_lucky_days_are_not_enough(m):
+    l = [tr(0, -1, True, t=1)] + [{**tr(i, -1 if i % 2 else 1, bool(i % 2)), "t": 100000 + i * 600, "done": 100000 + i * 600 + 5} for i in range(2, 200)]
+    assert m.memory.replay(l)[0]["status"] == "candidate"                                             # 99 perfect trades, but on 2 days
+
+def test_luck_does_not_make_a_rule(m):
+    n = 0
+    for s in range(12):
+        rg = np.random.default_rng(s); n += any(x["activeFrom"] for x in m.memory.replay([tr(i, float(rg.normal(0, 1)), bool(rg.random() < .5)) for i in range(1, 260)]))
+    assert n == 0
+
+def test_repeat_of_a_bot_trade_is_not_counted_twice(m): assert m.memory.replay([tr(1, -1, True)] + [tr(i, -1, True, ev=False) for i in range(2, 50)])[0]["trades"] == 0
+
+# ---------- Obsidian ----------
+def test_notes_link_up_and_keep_my_words(m, monkeypatch):
+    _, t0 = flow(m, monkeypatch, [(102, 103, 101, 102), (102, 102.5, 96, 97)]); now = t0 + 4 * H; m.pb.settle(now); assert m.notes.sync(now) > 0 and m.notes.sync(now) == 0              # nothing is rewritten without a change
+    d = m.tmp / "Trade-Memory"; f = next((d / "Trades").glob("*.md")); s = f.read_text(encoding="utf-8"); assert "Hit the stop" in s and "## Lesson" in s
+    f.write_text(s + "I sold too early.\n", encoding="utf-8"); m.notes.write("Trades", f.stem, "# new text"); s = f.read_text(encoding="utf-8"); assert s.startswith("# new text") and s.endswith("I sold too early.\n")
+    m.notes.sync(now); names = {p.stem for p in d.rglob("*.md")}; links = {x for p in d.rglob("*.md") for x in re.findall(r"\[\[([^\]|]+)", p.read_text(encoding="utf-8"))}; assert links <= names, links - names
+    assert {"Home", "Forecasts"} <= names and not list(d.rglob("*.tmp"))
+
+def test_note_names_and_text_are_safe(m):
+    assert m.notes.safe('a/b\\c:*?"<>|#^[x]..') == "a-b-c----------x-" and m.notes.one("x\n## My notes\n[[y]]") == "x ## My notes [ [y] ]"
+
+def test_notes_folder_problem_is_shown_not_fatal(m, monkeypatch):
+    (m.tmp / "file").write_text("x"); monkeypatch.setattr(m.paths, "memory_dir", lambda: m.tmp / "file" / "sub"); m.pb.tick(SUN); assert "notes" in m.pb.last_error["text"] and "can't be written" in m.notes.status()["error"]
+    monkeypatch.setattr(m.paths, "memory_dir", lambda: m.tmp / "ok"); m.pb.tick(SUN); assert m.pb.last_error["text"] == ""
+
+# ---------- real trades ----------
+def test_real_trade_log(m):
+    c = m.c; b = {"symbol": "aapl", "assetClass": "stock", "direction": "long", "openedOn": "2026-12-01", "entry": 100, "amount": 500, "stop": 95, "fees": 2, "reason": "x"}
+    i = c.post("/api/paper/real", json=b).json()["id"]; assert c.post(f"/api/paper/real/{i}/close", json={"exit": 110, "closedOn": "2026-12-03", "fees": 1}).status_code == 200
+    t = c.get("/api/paper").json()["real"]; assert t["pnl"] == 47 and t["trades"][0]["ret"] == 9.4 and t["trades"][0]["r"] == 1.88
+    for bad in ({"entry": 0}, {"amount": -1}, {"stop": 101}, {"openedOn": "2999-01-01"}, {"openedOn": "x"}, {"exit": 5}, {"exit": 5, "closedOn": "2026-11-01"}, {"symbol": "../x"}, {"fees": -1}): assert c.post("/api/paper/real", json={**b, **bad}).status_code == 400, bad
+    assert c.post(f"/api/paper/real/{i}/close", json={"exit": 1, "closedOn": "2026-12-03"}).status_code == 409 and c.delete(f"/api/paper/real/{i}").status_code == 200 and c.delete(f"/api/paper/real/{i}").status_code == 404
+
+def test_routes_are_local_only(m):
+    assert m.c.post("/api/paper/decisions", json={"ideaId": "x", "action": "paper"}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert m.c.post("/api/paper/decisions", json={"ideaId": "x", "action": "buy"}).status_code == 422 and m.c.get("/api/forecast/NOPE").status_code == 404 and m.c.get("/api/today").status_code == 200
+
+# ---------- learning from the bot's own trades ----------
+def test_weekly_training_recreates_a_live_virtual_trade(m):
+    """The Sunday training replays past signals through the same simulator as the live virtual trades: same fill, stop, costs and result. So every trade the bot takes is
+    part of what it learns from."""
+    from tradebot import backtest as bt, config, paper
+    t0 = SUN - SUN % H; rows = bars(BTC, t0 - H, 30, price=lambda i: 100.0) + [(BTC, "1h", t0 + k * H, *x, 5.0, "coinbase") for k, x in enumerate([(101, 102, 100, 101), (101, 101.5, 95, 96)] + [(96 + k % 2, 98, 95, 96 + k % 2) for k in range(150)])]
+    put(rows, t0, "coinbase"); idea("live", at=t0, exp=t0 + 5 * DAY); c = eng(); paper.settle(c, t0 + 5 * H); c.commit(); live = c.execute("SELECT * FROM ideas WHERE id='live'").fetchone(); assert live["status"] == "hit_stop"
+    df = pd.read_sql("SELECT * FROM candles WHERE symbol=? ORDER BY ts", eng(), params=(BTC,)); r, tsl = bt.bar_rows({BTC: df}); x = {"symbol": BTC, "asset_class": "crypto", "direction": "long", "entry": 100.0, "stop": 95.0, "target": 110.0, "score": 50, "expires_at": t0 + 5 * DAY}
+    past = bt.run_generic([(t0, BTC, None, None)], r, tsl, config.SETUP_1H, lambda t, g: [x])[0][0]; assert (past["r"], past["ret"], past["status"], past["closed_ts"]) == (live["r_multiple"], live["return_pct"], live["status"], live["closed_at"])

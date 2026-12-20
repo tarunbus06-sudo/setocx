@@ -35,6 +35,16 @@ Paste each key in **Settings**, press **Save**, then **Test connection**. Keys a
 
 **Claude Opus reviews are optional.** They need [Claude Code](https://claude.com/claude-code) installed and signed in with your own Claude plan, and they use that plan's limits. You can turn them off in Settings.
 
+## Today and My trades
+
+**Today** is the first page. It shows the few ideas worth a look, each with the reason in plain English, a forecast, what the AIs think, and a card with entry, stop, target and the virtual money at risk. Press **Paper trade** or **Skip**. If there are no ideas, it says why.
+
+**My trades** is a practice account with £10,000 of virtual money. Trades use real prices, close by themselves at the stop, the target or the time limit, and include costs. It compares you with the bot, the AIs and simply holding the S&P 500 (SPY). You can also type in real trades you made yourself. SETOCX never connects to a broker.
+
+**Forecasts** give a direction, a chance and how often the model was right on past days it had not seen. Tested since 2022 it was right about 52% of the time for stocks over one day and 49% for crypto, the same as always saying "up", so **it has no proven edge**. Every forecast is saved and scored. Details: [docs/FORECAST.md](docs/FORECAST.md).
+
+**Trade memory** writes a note for every trade, rule and day into a folder of plain text files that opens as an [Obsidian](https://obsidian.md) vault. A rule from one trade is only a candidate. It is used only after at least 30 later trades prove it.
+
 ## The Vault
 
 The **Vault** page, below Markets, follows the stocks and coins you choose: price, daily change, small chart and last update. You can add notes, group assets in collections and folders, and set price alerts. Click an asset to open it in Markets.
@@ -74,6 +84,6 @@ Copyright (c) 2026 the repository owner. All rights reserved. You may download a
 
 ## Ask SETOCX and the AI council (optional)
 
-- **Ask SETOCX** (button at the bottom right) follows commands and answers questions, by typing or voice (Ctrl+Space to talk). Say "open my Vault", "show me Tesla", "what's gold at?", "read my alerts", "add Netflix to my Vault" or "tell me when Bitcoin goes above 70,000". Commands come from a fixed list and work without AI. Ask "will Bitcoin go up or down?" for a red and green bar: it counts how often the price really rose or fell the next day, which is usually close to a coin flip, and is not a forecast. Choose the voice and its speed in Settings. Anything that changes your Vault waits for your yes. It never trades, and it cannot touch keys, engine rules, the paper test or simulator positions. It uses NVIDIA, or Google Gemini if you add a Google AI Studio key in Settings.
+- **Ask SETOCX** (button at the bottom right) follows commands and answers questions, by typing or voice (Ctrl+Space to talk). Say "open my Vault", "show me Tesla", "what's gold at?", "read my alerts", "add Netflix to my Vault" or "tell me when Bitcoin goes above 70,000". Commands come from a fixed list and work without AI. Ask "will Bitcoin go up tomorrow?" or "which stock will go up?" for a forecast with its chance and its track record. Choose the voice and its speed in Settings. Anything that changes your Vault waits for your yes. It never trades, and it cannot touch keys, engine rules, the paper test or simulator positions. It uses NVIDIA, or Google Gemini if you add a Google AI Studio key in Settings.
 - **AI council**: with both an NVIDIA and a Google key, the two AIs each judge a new idea, then see each other's reasoning once. If both are against it, Claude Opus is not asked, except for a random 1 in 5 as a check. The council can only take ideas off the Opus list. Every idea is still paper-tracked.
 - **Privacy**: your questions, idea data and headlines go to the AI you choose. Google's free tier may use them to improve its products. In Edge, voice goes to Microsoft's online speech service.

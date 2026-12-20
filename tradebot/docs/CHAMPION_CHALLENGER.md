@@ -103,3 +103,25 @@ A bug fix, not a rule change. Logged with 0 of 200 champion trades finished. Rev
 - Now: one shared test, `db.COUNTABLE` (not `data_fault` and not `pre_parity`), is used by the duplicate check, every count and result, the ML kill switch and the queue of ideas sent to the AI reviewers.
 - The change is the same for every strategy. Tagged ideas are not edited: they stay open, settle normally and still never count. Both tags are set from creation time or the signal bar, never from an outcome.
 - Gates, scores, prices, stops, targets and checkpoints are unchanged.
+
+## Amendment 6: paper account, trade memory and forecasts (2026-12-20, before the first paper trade and before any rule had evidence)
+
+Nothing in the engine changes: the champion, its rules, the weekly challengers, the Opus and council paths and the paper test stay exactly as registered above. The new parts live in
+`desktop/setocx_desktop` and open the engine's database read-only.
+
+**Accounts (paper-v1).** Six accounts start with £10,000 at the same second: the person, the bot (champion ideas), Opus-confirmed, council agreed, bot + memory, and SPY bought and held.
+Fills, stops, targets, gaps, costs and slippage come from `paper.simulate`. Every trade risks 0.5% of the account, at most 25% of it in one trade, never borrowed cash. Trades are replayed
+in time order. A choice can't be undone after its first hourly open. Skipped ideas are followed too. Currency moves are not modelled.
+
+**Trade memory (memory-v1).** Ten fixed signs (`memory.TAGS`). The first finished trade with a sign drafts a *candidate* rule (avoid or prefer). Only trades opened after the draft count.
+The rule is looked at after 30, 60, 100 and 200 such trades, with at least 30 trades without the sign and 20 different days on each side. It becomes *active* only if the difference is at
+least 0.05R per trade and the day-block bootstrap p is below 0.05/80 (ten signs, two sides, four looks). It is *retired* if the evidence points the other way from 60 trades on, if nothing is
+clear after 200, or if an active rule loses its advantage over its latest 30 trades. An active "avoid" rule puts an idea last on Today with a warning and removes it from the
+"bot + memory" account only. It never changes the champion.
+
+**Forecasts (forecast-v1).** See `docs/FORECAST.md`. The forecast is shown beside an idea and never used to choose or size one.
+
+**Learning.** Each Sunday's training replays past signals through the same simulator as the live virtual trades, so every trade the bot takes is part of its training data. Promotion rules are
+unchanged: better on unseen data after costs, or nothing changes.
+
+Changing a number here needs a new amendment and starts the evidence again.

@@ -46,10 +46,10 @@ function draw(){const log=$('#ax-log');if(!log)return;log.textContent='';
  if(A.busy){const m=document.createElement('div');m.className='ax-m a';m.textContent='Reading SETOCX data…';log.appendChild(m)}
  log.scrollTop=log.scrollHeight}
 /* red and green bar: how often the price really rose or fell the next day. Widths are the measured shares, nothing is exaggerated */
-function bar(o){const d=document.createElement('div');d.className='ax-odds';d.setAttribute('role','img');d.setAttribute('aria-label',`${o.name}: up ${o.up}%, down ${o.down}% of past days`);
+function bar(o){const d=document.createElement('div');d.className='ax-odds';d.setAttribute('role','img');d.setAttribute('aria-label',`${o.name}: up ${o.up}%, down ${o.down}%${o.label?'':' of past days'}`);
  const h=document.createElement('div');h.className='ax-ob-h';[['▲ Up '+o.up+'%','up'],['▼ Down '+o.down+'%','down']].forEach(([t,c])=>{const s=document.createElement('b');s.className=c;s.textContent=t;h.appendChild(s)});
  const b=document.createElement('div');b.className='ax-ob';[['g',o.up],['r',o.down]].forEach(([c,w])=>{const s=document.createElement('i');s.className=c;s.style.width=w+'%';b.appendChild(s)});
- const n=document.createElement('div');n.className='ax-ob-n';n.textContent='Past record of '+o.ticker+', one day ahead';d.append(h,b,n);return d}
+ const n=document.createElement('div');n.className='ax-ob-n';n.textContent=o.label||'Past record of '+o.ticker+', one day ahead';d.append(h,b,n);return d}
 /* ---- actions: a fixed list. A change runs only after Yes, through the Vault's own routes ---- */
 const OPS={add:o=>['/api/vault/assets','POST',{symbol:o.symbol,assetClass:o.assetClass}],remove:o=>['/api/vault/assets/'+encodeURIComponent(o.symbol),'DELETE'],
  alert:o=>['/api/vault/alerts','POST',{symbol:o.symbol,op:o.dir,price:o.price}],del_alert:o=>['/api/vault/alerts/'+encodeURIComponent(o.id),'DELETE'],note:o=>['/api/vault/assets/'+encodeURIComponent(o.symbol),'PATCH',{note:o.text}]};

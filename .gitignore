@@ -43,3 +43,7 @@ venv/
 .venv/
 .idea/
 .vscode/
+
+# Where this PC keeps the Obsidian trade memory (a local path)
+memory_path.txt
+Trade-Memory/

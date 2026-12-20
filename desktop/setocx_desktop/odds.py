@@ -2,7 +2,7 @@
 
 Why a plain count: no SETOCX model has shown a real edge, so there is no honest model number to show. On 2026-12-20 three simple "smarter" versions (the last day, the last
 5 days and the 20-day average) were fitted on the years before 2024 and tested on 10,679 later days. None beat the plain count (Brier 0.2497 to 0.2500 against 0.2495; a coin
-is 0.2500). Change this only with a new out-of-sample test. This module only reads, and nothing in the engine uses it."""
+is 0.2500). Since 2026-12-20 forecast.py (its test: docs/FORECAST.md) gives the answer, and this count is used only on a PC without a trained model. Change this only with a new out-of-sample test. This module only reads, and nothing in the engine uses it."""
 import math, os, pathlib, sqlite3
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo

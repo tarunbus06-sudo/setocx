@@ -1,7 +1,7 @@
 /* SETOCX app shell + screens. Paper-only: no broker connection, no order entry. */
 (function(SX){
 const {esc,icon,card,price,pct,chg}=SX;
-const NAV=[['overview','Overview','home'],['markets','Markets','markets'],['vault','Vault','vault'],['intelligence','Intelligence','news'],['research','Research','research'],['analytics','Analytics','analytics'],['simulator','Simulator','sim'],['settings','Settings','settings']];
+const NAV=[...(window.SX_DESKTOP?[['today','Today','star'],['paper','My trades','trend']]:[]),['overview','Overview','home'],['markets','Markets','markets'],['vault','Vault','vault'],['intelligence','Intelligence','news'],['research','Research','research'],['analytics','Analytics','analytics'],['simulator','Simulator','sim'],['settings','Settings','settings']];
 const qt=new URLSearchParams(location.search).get('theme');if(qt)localStorage.setItem('sx.theme',qt);
 const S={route:'overview',feed:null,period:'1D',asset:'SPY',mTab:'stock',mQ:'',nCat:'all',nSel:null,rSel:null,rTab:'for',theme:localStorage.getItem('sx.theme')||'light',defPeriod:localStorage.getItem('sx.period')||'1D',api:localStorage.getItem('sx.api')||'',toast:''};
 const $=s=>document.querySelector(s);
@@ -90,7 +90,7 @@ function mountCharts(){const el=$('#ch1');if(!el)return;
  else if(S.route==='research'){const i=allIdeas().find(x=>x.id===S.rSel)||allIdeas()[0];SX.mountChart(el,[{data:SX.prices(i.ticker,'1W'),range:[Math.min(i.stop,i.target,i.entry),Math.max(i.stop,i.target,i.entry)],lines:[[i.target,SX.css('--pos'),'Target'],[i.stop,SX.css('--neg'),'Stop'],[i.entry,SX.css('--text-2'),'Entry']]}])}
  else SX.mountChart(el,[{data:SX.prices(S.asset,S.period)}])}
 function go(r){if(location.hash!=='#/'+r)location.hash='#/'+r;else{S.route=r;render()}}
-function route(){const r=location.hash.replace('#/','');const g=$('#gs');if(g&&r!==S.route){g.value='';$('#gr')?.classList.remove('open')}S.route=V[r]?r:'overview';if(S.feed)render()}
+function route(){const r=location.hash.replace('#/','');const g=$('#gs');if(g&&r!==S.route){g.value='';$('#gr')?.classList.remove('open')}S.route=V[r]?r:V.today?'today':'overview';if(S.feed)render()}
 /* global search */
 function search(q){const R=$('#gr');q=q.trim().toLowerCase();if(!q){R.classList.remove('open');return}
  const a=SX.universe.concat(SX.extraAssets()).filter(u=>(u.symbol+u.name).toLowerCase().includes(q)).slice(0,5),n=S.feed.news.filter(x=>x.headline.toLowerCase().includes(q)).slice(0,4);

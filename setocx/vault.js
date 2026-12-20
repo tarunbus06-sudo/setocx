@@ -68,6 +68,7 @@ function dialog(title,body,submit,ok='Save'){$('.vdlg')?.remove();const e=docume
  document.body.appendChild(e);e.addEventListener('close',()=>e.remove());e.querySelector('form').addEventListener('submit',async ev=>{ev.preventDefault();if(!submit)return;const b=e.querySelector('[type=submit]');if(b.disabled)return;b.disabled=true;fail('');try{const m=await submit(e);e.close();if(m)toast(m);await refresh()}catch(x){fail(x.message);b.disabled=false}});
  e.showModal();e.querySelector('input,textarea,select')?.focus();return e}
 const fail=t=>{const p=$('.vdlg .err');if(p)p.textContent=t;else if(t)toast(t)};
+SX.dialog=dialog;
 const refresh=async()=>{await load();if(S.route==='vault')render()};
 const run=async(f,m)=>{try{await f();if(m)toast(m)}catch(e){fail(e.message)}await refresh()};
 const closeMenu=()=>$('.vmenu')?.remove();

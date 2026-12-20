@@ -50,19 +50,23 @@ def simulate(direction, asset_class, entry_ref, stop, target, signal_ts, expires
                    r_multiple=round(net / risk_pct, 3) if risk_pct else None, closed_ts=closed_ts)
     return res
 
+def outcome(conn, idea, now):
+    """simulate() for one idea on the stored candles. Reads only. None = still waiting for a first tradable bar. Used by settle() and by the
+    user's own paper account in the desktop layer, so every virtual trade is filled, stopped and charged the same way."""
+    bars = [dict(b) for b in conn.execute(
+        "SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts>=? ORDER BY ts",
+        (idea["symbol"], config.TIMEFRAME, idea["created_at"] - 2 * config.BAR_SECONDS))]      # 2 earlier bars: needed to see that a feed has stopped
+    # a bar is only usable once complete; the forming bar is excluded
+    bars = [b for b in bars if b["ts"] + config.BAR_SECONDS <= now]
+    bars = [b for b in dq.mark(idea["symbol"], bars, config.BAR_SECONDS) if b["ts"] >= idea["created_at"]]
+    r = simulate(idea["direction"], idea["asset_class"], idea["entry"], idea["stop"], idea["target"],
+                 idea["created_at"], idea["expires_at"], bars, now)
+    return {"status": "unfilled"} if r is None and now >= idea["expires_at"] else r
+
 def settle(conn, now=None):
     now = int(now or time.time()); n = 0
     for idea in conn.execute("SELECT * FROM ideas WHERE status='open'").fetchall():
-        bars = [dict(b) for b in conn.execute(
-            "SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts>=? ORDER BY ts",
-            (idea["symbol"], config.TIMEFRAME, idea["created_at"] - 2 * config.BAR_SECONDS))]      # 2 earlier bars: needed to see that a feed has stopped
-        # a bar is only usable once complete; the forming bar is excluded
-        bars = [b for b in bars if b["ts"] + config.BAR_SECONDS <= now]
-        bars = [b for b in dq.mark(idea["symbol"], bars, config.BAR_SECONDS) if b["ts"] >= idea["created_at"]]
-        r = simulate(idea["direction"], idea["asset_class"], idea["entry"], idea["stop"], idea["target"],
-                     idea["created_at"], idea["expires_at"], bars, now)
-        if r is None and now >= idea["expires_at"]:
-            r = {"status": "unfilled"}
+        r = outcome(conn, idea, now)
         if r is None:
             continue
         if r["status"] == "unfilled":        # never tradable before expiry: close with no P&L
