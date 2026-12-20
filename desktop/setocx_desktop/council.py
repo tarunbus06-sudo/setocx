@@ -11,6 +11,7 @@ and today's path applies (Opus sees the idea). Needs BOTH keys; otherwise it is 
 import hashlib, json, secrets, time
 from typing import Literal
 from pydantic import BaseModel, Field
+from tradebot import db
 from . import analysis, gemini, keystore, nim, review, store
 
 PATH_VERSION = "council-v1"          # the path before this was "opus-only-v1"
@@ -231,7 +232,7 @@ def summary(c):
     rows = c.execute("SELECT * FROM council_decisions").fetchall()
     counts = {"skip": 0, "shortlist": 0, "audit": 0}
     for r in rows: counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
-    closed = {r["id"]: r["r_multiple"] for r in c.execute("SELECT id, r_multiple FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL AND filled_at IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0")}
+    closed = {r["id"]: r["r_multiple"] for r in c.execute("SELECT id, r_multiple FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL AND filled_at IS NOT NULL AND " + db.COUNTABLE)}
     byo = {}
     for r in rows:
         if r["idea_id"] in closed: byo.setdefault(r["outcome"], []).append(closed[r["idea_id"]])

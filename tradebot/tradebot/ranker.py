@@ -1,7 +1,7 @@
 """Rule-based scoring. Requires news AND price to agree; zero ideas is a valid result.
 Point-in-time: only COMPLETED bars (ts + bar <= asof) and news published <= asof are used."""
 import json, math, time, uuid
-from . import config, dq, features
+from . import config, db, dq, features
 
 MAX_BARS = 10000          # bars loaded per symbol: the daily ATR(14) is Wilder-smoothed, so live needs ~1 year of history to equal the backtest value
 W = {"trend": 0.30, "momentum": 0.20, "news": 0.35, "volume": 0.15}
@@ -185,13 +185,14 @@ def rank(conn, top=5, min_score=20.0, asof=None, setup=None):
 
 def save(conn, ideas, strategy=None):
     """Skip an idea if one is already open for the same strategy + model version + symbol + direction.
+    Open ideas that never count (db.COUNTABLE) do not block a new one.
     `strategy` overrides the idea's own tag (champion | challenger | spike | all_candidates)."""
     saved = []
     for i in ideas:
         if i.get("signal") == "watch":
             continue
         strat = strategy or i.get("strategy", config.STRAT_CHAMPION)
-        if conn.execute("SELECT 1 FROM ideas WHERE status='open' AND symbol=? AND direction=? AND strategy=? AND model_version=?",
+        if conn.execute("SELECT 1 FROM ideas WHERE status='open' AND symbol=? AND direction=? AND strategy=? AND model_version=? AND " + db.COUNTABLE,
                         (i["symbol"], i["direction"], strat, i["model_version"])).fetchone():
             continue                                                  # strategies and model versions are tracked separately
         iid = uuid.uuid4().hex[:12]

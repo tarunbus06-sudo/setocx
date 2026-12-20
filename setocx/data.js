@@ -60,7 +60,7 @@ const demoSim={
 /* ---------- live adapter: GET /api/* from the SETOCX engine (localhost). Falls back to demo when unreachable. ---------- */
 SX.live=false;SX.onUpdate=()=>{};
 SX.apiBase=()=>{if(window.SX_DESKTOP)return'';const s=localStorage.getItem('sx.api');return s!==null&&s!==''?s.replace(/\/$/,''):(location.port==='8000'?'':'http://localhost:8000')};
-const jf=async(p,o={})=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),o.timeout||4000);try{const r=await fetch(SX.apiBase()+p,{...o,signal:c.signal,headers:{'Content-Type':'application/json'}});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}};
+const jf=async(p,o={})=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),o.timeout||4000);try{const r=await fetch(SX.apiBase()+p,{...o,signal:c.signal,headers:{'Content-Type':'application/json'}});if(!r.ok){let d='';try{d=(await r.json()).detail}catch(e){}throw new Error(typeof d==='string'&&d?d:r.status)}return await r.json()}finally{clearTimeout(t)}};
 const sec=t=>typeof t==='number'?(t>1e12?Math.floor(t/1000):t):Math.floor(Date.parse(t)/1000);
 const RNG={'1D':['1h','1w'],'1W':['1h','1w'],'1M':['1h','1m'],'3M':['1d','3m'],'1Y':['1d','1y']};
 const pc={},pend={},pt={};let an=null,simPos=[],simAcc=null,mk={};

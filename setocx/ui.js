@@ -11,13 +11,13 @@ const I={ // icons (stroke, currentColor)
 SX.icon=(n,w=20)=>`<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[n]}</svg>`;
 SX.esc=esc;
 SX.fmt=n=>n>=1000?n.toLocaleString('en-US',{maximumFractionDigits:n>=10000?0:2}):n.toFixed(2);
-SX.price=(n)=>n==null||!isFinite(n)?'—':n>0&&n<1?'$'+(+n.toPrecision(4)).toFixed(Math.min(10,Math.max(2,3-Math.floor(Math.log10(n))))):'$'+SX.fmt(n);
+SX.price=(n)=>n==null||!isFinite(n)?'—':n<0?'-'+SX.price(-n):n>0&&n<1?'$'+(+n.toPrecision(4)).toFixed(Math.min(10,Math.max(2,3-Math.floor(Math.log10(n))))):'$'+SX.fmt(n);
 SX.pct=n=>(n>0?'+':'')+n.toFixed(2)+'%';
 SX.ago=iso=>{const m=Math.max(1,Math.round((Date.now()-Date.parse(iso))/6e4));return m<60?m+'m ago':m<1440?Math.round(m/60)+'h ago':Math.round(m/1440)+'d ago'};
 SX.time=iso=>new Date(iso).toLocaleString('en-GB',{timeZone:'Europe/London',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
 SX.left=iso=>{const m=Math.round((Date.parse(iso)-Date.now())/6e4);return m<=0?'expired':m<60?m+'m':m<2880?Math.round(m/60)+'h':Math.round(m/1440)+'d'};
 const chg=n=>n==null||!isFinite(n)?'<span class="chg mut" title="Not enough price data">—</span>':`<span class="chg num ${n>=0?'up':'down'}">${n>=0?'▲':'▼'} ${SX.pct(n)}</span>`;SX.chg=chg;
-SX.mono=(sym,lg)=>{const a=SX.asset(sym);return`<span class="logo${lg?' lg':''}" style="background:${a?a.color:'#747987'}" aria-hidden="true">${esc(sym.slice(0,4))}</span>`};
+SX.mono=(sym,lg)=>{const a=SX.asset(sym);return`<span class="logo${lg?' lg':''}" style="background:${a?a.color:'#747987'}" aria-hidden="true">${esc(sym.replace(/-USD$/,'').slice(0,4))}</span>`};
 SX.asset_=(sym,sub)=>`<span class="asset">${SX.mono(sym)}<span><b>${esc(sym)}</b><small>${esc(sub??(SX.asset(sym)||{}).name??'')}</small></span></span>`;
 const SIG={buy:'BUY',sell:'SELL',watch:'WATCH'};SX.sigTag=i=>`<span class="tag ${SIG[i.signal]}">${SIG[i.signal]}</span>`;
 SX.unvalidated=i=>i.validation==='unvalidated'?'<span class="tag" title="No backtest or paper-tracked result supports this yet">UNVALIDATED</span>':`<span class="tag">${esc(i.validation.replace('_',' ').toUpperCase())}</span>`;

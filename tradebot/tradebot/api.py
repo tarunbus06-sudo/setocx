@@ -1,6 +1,6 @@
 """SETOCX API v2 (SPEC 4b). Read-only except localhost-only admin refresh and virtual simulator positions.
 Nothing here talks to a broker."""
-import json, time, uuid
+import json, math, time, uuid
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +31,9 @@ def sources(conn, now=None):
         s = {"name": r["name"], "lastOkAt": iso(r["last_ok_at"]), "stale": stale}
         if r["last_error"] and (not r["last_ok_at"] or (r["last_error_at"] or 0) >= r["last_ok_at"]):
             s["error"] = r["last_error"]
+        if r["name"] == "refresh":                                      # the app's own update loop: shown only while its last run failed
+            if not s.get("error"): continue
+            s.update(stale=True, name="SETOCX update")
         out.append(s)
     fresh = {s["name"] for s in out if not s["stale"]}
     for s in out:                                                       # an idle backup is not a fault
@@ -121,7 +124,7 @@ def markets(conn):
 @app.get("/api/feed")
 def feed():
     conn = db.connect(); now = time.time()
-    ideas = [idea_from_row(conn, r) for r in conn.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' AND expires_at>? ORDER BY score DESC LIMIT 5", (now,))]
+    ideas = [idea_from_row(conn, r) for r in conn.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' AND expires_at>? ORDER BY COALESCE(data_fault,0), score DESC LIMIT 5", (now,))]
     watch = [idea_from_watch(conn, json.loads(r["payload"])) for r in conn.execute("SELECT payload FROM watchlist ORDER BY created_at DESC LIMIT 10")]
     tr = paper.track_record(conn)
     tr["since"] = iso(tr["since"])
@@ -178,7 +181,7 @@ def daily_closes(conn, sym, days=120):
 @app.get("/api/analytics")
 def analytics():
     conn = db.connect()
-    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0 ORDER BY closed_at").fetchall()
+    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND " + db.COUNTABLE + " ORDER BY closed_at").fetchall()
     paper_out = None
     if closed:
         cum = peak = 0.0; eq, dd = [], []
@@ -195,7 +198,7 @@ def analytics():
     by_strategy["champion"] = {"modelVersion": block["challenger"]["champion"]["version"], "paperTrades": sysrec["metrics"]["trades"], "target": PAPER_TARGET,
                                "progressPct": sysrec["progressPct"], "since": sysrec["since"], "weeksElapsed": sysrec["weeksElapsed"], "minWeeks": config.FORWARD_MIN_WEEKS,
                                "hitRate": sysrec["metrics"]["hitRate"], "avgR": sysrec["metrics"]["avgR"], "pValue": (sysrec["vsRandom"] or {}).get("p_value"),
-                               "pThreshold": sysrec["pThreshold"], "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy='champion' AND COALESCE(data_fault,0)=0").fetchone()[0],
+                               "pThreshold": sysrec["pThreshold"], "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy='champion' AND " + db.COUNTABLE).fetchone()[0],
                                "status": sysrec["status"]}
     by_strategy["news+price"] = by_strategy["champion"]               # legacy key for the dashboard
     o = sysrec["opusConfirmedSubset"]
@@ -207,16 +210,16 @@ def analytics():
     for strat in ("spike",):
         # the spike forward test stays frozen to its model version
         ver = config.DEFAULT_SETUP.model_version + "-spike"
-        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0 ORDER BY closed_at", (strat, ver)).fetchall()
+        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND " + db.COUNTABLE + " ORDER BY closed_at", (strat, ver)).fetchall()
         n = len(rows); rs = [r["r_multiple"] for r in rows]
-        first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=? AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0", (strat, ver)).fetchone()[0]
+        first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=? AND " + db.COUNTABLE, (strat, ver)).fetchone()[0]
         weeks = round((time.time() - first) / (7 * 86400), 1) if first else 0.0
         reached = n >= PAPER_TARGET and weeks >= config.FORWARD_MIN_WEEKS
         by_strategy[strat] = {"modelVersion": ver, "paperTrades": n, "target": PAPER_TARGET, "progressPct": round(min(n / PAPER_TARGET, 1) * 100, 1),
                               "since": iso(first), "weeksElapsed": weeks, "minWeeks": config.FORWARD_MIN_WEEKS,
                               "hitRate": round(sum(1 for r in rows if r["return_pct"] > 0) / n, 3) if n else None,
                               "avgR": round(sum(rs) / n, 3) if n else None,
-                              "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy=? AND model_version=? AND COALESCE(data_fault,0)=0", (strat, ver)).fetchone()[0],
+                              "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy=? AND model_version=? AND " + db.COUNTABLE, (strat, ver)).fetchone()[0],
                               "status": "checkpoint reached: review" if reached else "collecting (checkpoint = 200 trades AND 8 weeks, whichever is later)"}
     def run_json(bt):
         m = json.loads(bt["metrics"])
@@ -258,6 +261,11 @@ def pos_json(conn, r):
     if r["closed_at"]: d.update(exitPrice=r["exit_price"], closedAt=iso(r["closed_at"]))
     return d
 
+def sim_free(conn):
+    """Account value minus everything already in open positions (long and short, at entry price)."""
+    rows = conn.execute("SELECT * FROM sim_positions").fetchall()
+    return config.SIM_START_BALANCE + sum(pos_json(conn, r)["pnl"] for r in rows) - sum(r["entry_price"] * r["qty"] for r in rows if not r["closed_at"])
+
 @app.get("/api/sim/positions")
 def sim_positions():
     conn = db.connect()
@@ -266,12 +274,19 @@ def sim_positions():
 @app.post("/api/sim/positions")
 def sim_open(body: NewPosition, request: Request):
     local_only(request)
-    if body.side not in ("long", "short") or body.qty <= 0:
-        raise HTTPException(400, "side must be long|short and qty > 0")
+    if body.side not in ("long", "short"):
+        raise HTTPException(400, "side must be long|short")
+    if not (math.isfinite(body.qty) and body.qty > 0):
+        raise HTTPException(400, "Enter a quantity above 0")
+    if body.entryPrice is not None and not (math.isfinite(body.entryPrice) and body.entryPrice > 0):
+        raise HTTPException(400, "The entry price must be above 0")
     conn = db.connect(); sym = body.symbol.upper()
     price = body.entryPrice or last_close(conn, sym)
     if not price:
         raise HTTPException(400, "no price available; pass entryPrice")
+    free = sim_free(conn)                                              # no borrowing: all open positions together stay within the account's value
+    if body.qty * price > free:
+        raise HTTPException(400, f"Too large: this position is worth ${body.qty * price:,.2f}, and the virtual account has ${max(free, 0):,.2f} free")
     pid = uuid.uuid4().hex[:12]
     conn.execute("INSERT INTO sim_positions(id,symbol,side,qty,entry_price,opened_at,idea_id,note) VALUES(?,?,?,?,?,?,?,?)",
                  (pid, sym, body.side, body.qty, price, int(time.time()), body.ideaId, body.note)); conn.commit()
@@ -283,6 +298,8 @@ def sim_close(pid: str, request: Request, body: ClosePosition | None = None):
     conn = db.connect()
     r = conn.execute("SELECT * FROM sim_positions WHERE id=? AND closed_at IS NULL", (pid,)).fetchone()
     if not r: raise HTTPException(404, "open position not found")
+    if body and body.exitPrice is not None and not (math.isfinite(body.exitPrice) and body.exitPrice > 0):
+        raise HTTPException(400, "The exit price must be above 0")
     px = (body.exitPrice if body and body.exitPrice else None) or last_close(conn, r["symbol"]) or r["entry_price"]
     conn.execute("UPDATE sim_positions SET exit_price=?, closed_at=? WHERE id=?", (px, int(time.time()), pid)); conn.commit()
     return pos_json(conn, conn.execute("SELECT * FROM sim_positions WHERE id=?", (pid,)).fetchone())

@@ -33,6 +33,17 @@ def already_running():
     except Exception:
         return False
 
+def save_error(e):
+    """Records a refresh failure, on its own connection (the failed one may be unusable)."""
+    from tradebot import db
+    from . import keystore
+    try:
+        c = db.connect()
+        try: db.err(c, "refresh", keystore.redact(f"{type(e).__name__}: {e}")[:300]); c.commit()
+        finally: c.close()
+    except Exception:
+        pass
+
 def refresh_loop():
     """Pulls fresh prices and news every few minutes, then lets NVIDIA write news notes and Opus review new gated ideas (spaced by the Settings interval and a daily cap)."""
     from tradebot import config, db, ingest, learn
@@ -47,13 +58,10 @@ def refresh_loop():
             except Exception as e: db.err(conn, 'nvidia', keystore.redact(str(e))[:150]); conn.commit()
             council.safe_tick()                              # AI council: may only remove ideas from Opus's queue (optional)
             review.tick()                                    # Opus review of gated ideas (optional, rate-limited)
+            if conn.execute("SELECT 1 FROM source_health WHERE name='refresh'").fetchone(): db.ok(conn, "refresh"); conn.commit()      # an earlier failure is over
             from . import versus; versus.tick()              # NVIDIA's own verdict on the same ideas, recorded only (optional, own thread)
         except Exception as e:
-            try:
-                from . import keystore
-                db.err(db.connect(), "refresh", keystore.redact(f"{type(e).__name__}: {e}")); db.connect().commit()
-            except Exception:
-                pass
+            save_error(e)
         try:
             from . import storage; storage.tick()            # moves finished files to the Recycle Bin
         except Exception:

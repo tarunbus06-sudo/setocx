@@ -404,3 +404,21 @@ def test_versus_names_a_leader_only_after_50_shared_finished_ideas(env, monkeypa
 def test_page_files_are_rechecked_after_an_update(env):
     c, *_ = env
     assert c.get("/desktop.js").headers["cache-control"] == "no-cache"
+
+def test_refresh_errors_are_saved_shown_and_cleared(env):
+    from setocx_desktop import run
+    from tradebot import api, db
+    run.save_error(RuntimeError("boom"))
+    s = [x for x in api.sources(db.connect()) if x["name"] == "SETOCX update"]
+    assert s and s[0]["stale"] and "boom" in s[0]["error"]
+    c = db.connect(); db.ok(c, "refresh", time.time() + 1); c.commit()
+    assert not [x for x in api.sources(c) if x["name"] in ("refresh", "SETOCX update")]
+
+def test_frozen_price_ideas_are_never_on_top_or_sent_to_an_ai(env):
+    from setocx_desktop import analysis, review, store
+    f = review.apply_to_feed({"ideas": [{"id": "a", "direction": "long", "signal": "buy", "confidence": 100, "dataFault": True}, {"id": "b", "direction": "long", "signal": "buy", "confidence": 30}], "watchlist": []})
+    assert [i["id"] for i in f["ideas"]] == ["b"] and f["watchlist"][-1]["opus"]["label"] == "Not counted: frozen prices"
+    c = store.conn(); now = int(time.time())
+    for i, fault in (("a", 1), ("b", 0)):
+        c.execute("INSERT INTO ideas(id,symbol,direction,strategy,signal,status,score,created_at,expires_at,data_fault) VALUES(?,'BTC-USD','long','champion','buy','open',50,?,?,?)", (i, now, now + 9999, fault))
+    c.commit(); assert [r["id"] for r in analysis.eligible(c)] == ["b"]

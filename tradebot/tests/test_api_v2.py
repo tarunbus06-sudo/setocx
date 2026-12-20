@@ -143,6 +143,18 @@ def test_sim_post_refused_from_non_localhost_and_works_locally(app_db, monkeypat
     assert acct["unrealisedPnl"] == 0 and acct["realisedPnl"] > 0 and abs(acct["cash"] - acct["equity"]) < 0.02
     assert c.post("/api/sim/positions", json={**body, "side": "flat"}).status_code == 400
 
+def test_sim_refuses_impossible_positions(app_db, monkeypatch):
+    c = TestClient(api.app); monkeypatch.setattr(api, "LOCAL_HOSTS", {"testclient"})
+    H = {"content-type": "application/json"}; url = "/api/sim/positions"
+    for qty, px in (("1000000", "null"), ("Infinity", "null"), ("NaN", "null"), ("0", "null"), ("-1", "null"), ("1", "-5"), ("1", "0"), ("1", "Infinity"), ("1", "NaN")):
+        r = c.post(url, content=f'{{"symbol":"SPY","side":"long","qty":{qty},"entryPrice":{px}}}', headers=H)
+        assert r.status_code == 400, (qty, px)
+    assert c.get(url).json() == []
+    half = config.SIM_START_BALANCE * 0.5 / 100
+    pid = c.post(url, json={"symbol": "SPY", "side": "short", "qty": half, "entryPrice": 100}).json()["id"]
+    assert "Too large" in c.post(url, json={"symbol": "SPY", "side": "long", "qty": half * 1.5, "entryPrice": 100}).json()["detail"]      # shorts use up room too
+    assert c.post(f"{url}/{pid}/close", json={"exitPrice": -1}).status_code == 400
+
 def test_cors_limited_to_localhost(app_db):
     c = TestClient(api.app)
     h = c.options("/api/feed", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})

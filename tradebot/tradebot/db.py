@@ -1,6 +1,10 @@
 import sqlite3, time
 from . import config
 
+# The one test for "this idea may count": not made from frozen prices (rule DQ-1) and not from before the live/backtest parity fix.
+# Used by every count, result and limit, and by the duplicate check, so an idea that never counts can never block one that does.
+COUNTABLE = "COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS news(
   id TEXT PRIMARY KEY, source TEXT, provider_id TEXT, headline TEXT, summary TEXT, url TEXT,

@@ -150,3 +150,17 @@ def test_first_training_after_the_fix_is_labelled(tmp_path):
         assert len(got) >= 3 and all(bool(x) == (c == first) for x in got)
         learn_ml.write_report(res(conn, c), str(tmp_path / "r.md"))
         assert ("data changed (DQ-1)" in (tmp_path / "r.md").read_text()) == (c == first)
+
+# ---------- ideas that never count do not block new ones (Amendment 5) ----------
+def test_uncounted_open_idea_does_not_block_but_a_clean_one_does(tmp_path):
+    conn = fresh(tmp_path); mk(conn, "BTC-USD", up()); news(conn, "BTC-USD", 0.6)
+    ideas = ranker.rank(conn, asof=NOW); assert ideas
+    for tag in ("data_fault", "pre_parity"):
+        old = ranker.save(conn, ideas); assert len(old) == 1
+        assert ranker.save(conn, ideas) == []                                         # a clean open idea still blocks
+        conn.execute(f"UPDATE ideas SET {tag}=1 WHERE id=?", old); conn.commit()
+        new = ranker.save(conn, ideas); assert len(new) == 1 and new != old
+        r = conn.execute("SELECT COALESCE(data_fault,0)+COALESCE(pre_parity,0) t FROM ideas WHERE id=?", new).fetchone()
+        assert r["t"] == 0                                                            # the new one is not tagged itself
+        assert conn.execute("SELECT status FROM ideas WHERE id=?", old).fetchone()["status"] == "open"
+        conn.execute("UPDATE ideas SET status='expired'"); conn.commit()

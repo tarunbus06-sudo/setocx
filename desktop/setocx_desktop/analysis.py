@@ -6,6 +6,7 @@ import hashlib, json, time
 from typing import Literal
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
+from tradebot import db
 
 PROMPT_VERSION = "p5"
 MAX_IDEAS_PER_RUN = 5
@@ -66,8 +67,8 @@ def schema(batch=False):
     fix(sch); return sch
 
 def eligible(c, now=None):
-    """Only ideas that passed ALL engine gates (buy/sell), still open, not expired."""
-    return c.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' AND signal IN ('buy','sell') AND expires_at>? ORDER BY score DESC LIMIT ?",
+    """Only ideas that passed ALL engine gates (buy/sell), still open, not expired, and not made from frozen prices (those never count, so no AI is asked)."""
+    return c.execute("SELECT * FROM ideas WHERE status='open' AND strategy='champion' AND signal IN ('buy','sell') AND " + db.COUNTABLE + " AND expires_at>? ORDER BY score DESC LIMIT ?",
                      (now or time.time(), MAX_IDEAS_PER_RUN)).fetchall()
 
 def _iso(t):

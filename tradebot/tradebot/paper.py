@@ -4,7 +4,7 @@ a bar opening beyond a level exits at the OPEN (gap); a bar touching both stop a
 costs per side + stop slippage.
 Bars marked frozen (rule DQ-1, dq.py) are never traded on: fills, exits and expiry wait for the next good bar."""
 import time
-from . import config, dq
+from . import config, db, dq
 
 def simulate(direction, asset_class, entry_ref, stop, target, signal_ts, expires_at, bars, asof):
     """bars: ascending dicts (ts, open, high, low, close). Returns None if not yet filled, else a result dict
@@ -78,9 +78,9 @@ def settle(conn, now=None):
 
 def track_record(conn):
     """Shown ideas only (strategy 'champion'). Shadows and the all-candidates record are measurement and live in their own scorecards."""
-    rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0 ORDER BY closed_at DESC").fetchall()      # retired ideas have no result
+    rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND " + db.COUNTABLE + " ORDER BY closed_at DESC").fetchall()      # retired ideas have no result
     n = len(rows)
-    first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy='champion' AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0").fetchone()[0]
+    first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy='champion' AND " + db.COUNTABLE).fetchone()[0]
     wins = sum(1 for r in rows if r["return_pct"] > 0)
     rs = [r["r_multiple"] for r in rows if r["r_multiple"] is not None]
     return {

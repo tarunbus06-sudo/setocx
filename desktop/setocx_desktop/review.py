@@ -2,6 +2,7 @@
 and applies its verdict to what the dashboard shows. Opus can only confirm, downgrade or reject the engine's ideas: it cannot
 create trades or change prices. Ideas without a review show 'Awaiting Opus review'; if Claude Code is unavailable they show 'No Opus review'."""
 import json, time
+from tradebot import db
 from . import analysis, deep, store
 
 DEFAULTS = {"opus_auto": True, "opus_every_hours": 4, "opus_daily_max": 20}
@@ -100,7 +101,8 @@ def apply_to_feed(feed, c=None):
     for i in feed.get("ideas", []):
         o = status_of(c, i["id"], ok); i["opus"] = o
         opposite = o.get("directionView") in ("long", "short") and o["directionView"] != i["direction"]
-        if o["status"] == "rejected":
+        if o["status"] == "rejected" or i.get("dataFault"):
+            if i.get("dataFault"): o.update(status="rejected", label="Not counted: frozen prices")
             i["signal"] = "watch"; rejected.append(i)                                              # visible at the bottom of the watchlist, not on the top list
         elif o["status"] == "downgraded" or (o["status"] == "confirmed" and opposite):
             if opposite and o["status"] == "confirmed":
@@ -129,7 +131,7 @@ def apply_to_feed(feed, c=None):
 
 def scorecard(c):
     groups = {"confirmed": [], "downgraded": [], "rejected": [], "unreviewed": []}
-    rows = c.execute("SELECT id, filled_at, closed_at, r_multiple FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL AND strategy='champion' AND signal IN ('buy','sell') AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0").fetchall()
+    rows = c.execute("SELECT id, filled_at, closed_at, r_multiple FROM ideas WHERE status!='open' AND r_multiple IS NOT NULL AND strategy='champion' AND signal IN ('buy','sell') AND " + db.COUNTABLE).fetchall()
     for r in rows:
         cut = r["filled_at"] or r["closed_at"]
         a = c.execute("SELECT result FROM ai_analysis WHERE idea_id=? AND model LIKE 'claude:%' AND created_at<=? ORDER BY created_at DESC LIMIT 1", (r["id"], cut)).fetchone()
@@ -147,7 +149,7 @@ def opus_confirmed_ids(c):
     (and not pointing the opposite way: the feed treats that as a downgrade). Reviews made after the fill never count. Registered with the engine
     (learn.set_opus_provider) so the engine can report the subset beside the system record."""
     out = set()
-    for r in c.execute("SELECT id, direction, filled_at FROM ideas WHERE strategy='champion' AND filled_at IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0").fetchall():
+    for r in c.execute("SELECT id, direction, filled_at FROM ideas WHERE strategy='champion' AND filled_at IS NOT NULL AND " + db.COUNTABLE).fetchall():
         a = c.execute("SELECT result FROM ai_analysis WHERE idea_id=? AND model LIKE 'claude:%' AND created_at<=? ORDER BY created_at DESC LIMIT 1", (r["id"], r["filled_at"])).fetchone()
         if not a: continue
         x = json.loads(a["result"])

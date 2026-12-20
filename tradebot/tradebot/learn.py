@@ -247,7 +247,7 @@ def evaluate_rules(ev):
     return all(v["pass"] for v in checks.values()), checks
 
 def _closed_rows(conn, strategy, version=None, like=None, since=None, until=None):
-    q = "SELECT * FROM ideas WHERE strategy=? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0"      # pre-parity ideas (short-history ATR stops) never count as evidence
+    q = "SELECT * FROM ideas WHERE strategy=? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND " + db.COUNTABLE      # pre-parity ideas (short-history ATR stops) never count as evidence
     args = [strategy]
     if version: q += " AND model_version=?"; args.append(version)
     if like:
@@ -383,7 +383,7 @@ def weekly_job_background(path=None):
 def revert_if_killed(conn, champ, now):
     """ML champion kill switch: the rolling-20 average R of the ML champion's closed trades is below -0.5R -> fall back to the last rules champion and log it."""
     from . import guardrails
-    rs = [r["r_multiple"] for r in conn.execute("SELECT r_multiple FROM ideas WHERE strategy=? AND model_version LIKE ? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(data_fault,0)=0 ORDER BY closed_at",
+    rs = [r["r_multiple"] for r in conn.execute("SELECT r_multiple FROM ideas WHERE strategy=? AND model_version LIKE ? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND " + db.COUNTABLE + " ORDER BY closed_at",
                                                 (config.STRAT_CHAMPION, "rules-v1.4-ml%"))]
     if not guardrails.kill_switch_tripped(rs):
         return champ
@@ -498,7 +498,7 @@ def system_record(conn, now=None):
     """'Whatever the champion was each day': every champion idea of the rules-v1.3 family, across promotions. Counts filled trades only."""
     now = int(now or time.time())
     rows = _closed_rows(conn, config.STRAT_CHAMPION, like=FAMILY)
-    first = conn.execute("SELECT MIN(created_at) m FROM ideas WHERE strategy=? AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0 AND (model_version LIKE ? OR model_version LIKE ?)", (config.STRAT_CHAMPION, *FAMILY)).fetchone()["m"]
+    first = conn.execute("SELECT MIN(created_at) m FROM ideas WHERE strategy=? AND " + db.COUNTABLE + " AND (model_version LIKE ? OR model_version LIKE ?)", (config.STRAT_CHAMPION, *FAMILY)).fetchone()["m"]
     weeks = round((now - first) / WEEK, 1) if first else 0.0
     fb = _meta_get(conn, "forward_baseline") or {}
     base = fb.get("system")
@@ -589,7 +589,7 @@ def promotions_log(conn, limit=20):
 def all_candidates_record(conn):
     """Measurement only: every gate-passing idea of the champion rules, not just the top 5."""
     rows = _closed_rows(conn, config.STRAT_ALL)
-    return row_metrics(rows) | {"open": conn.execute("SELECT COUNT(*) c FROM ideas WHERE strategy=? AND status='open' AND COALESCE(data_fault,0)=0", (config.STRAT_ALL,)).fetchone()["c"],
+    return row_metrics(rows) | {"open": conn.execute("SELECT COUNT(*) c FROM ideas WHERE strategy=? AND status='open' AND " + db.COUNTABLE, (config.STRAT_ALL,)).fetchone()["c"],
                                 "note": "Measurement only. Not shown on the top list."}
 
 def analytics_block(conn, now=None):

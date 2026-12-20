@@ -96,3 +96,10 @@ A data fix, not a rule change. It applies identically to live and backtest.
 - Stocks are checked only inside regular US session hours.
 - STALE symbol: no new ideas (logged "skipped: stale feed"), the sidebar source dot turns red, and open ideas are not settled on frozen bars (they settle on the next good bar).
 - Ideas created from frozen data (e.g. BTC/ETH 19 Dec 2026 16:00–18:00 UTC) are tagged `data-fault` and left out of all forward counts.
+
+## Amendment 5: ideas that never count no longer block new ones (2026-12-20)
+A bug fix, not a rule change. Logged with 0 of 200 champion trades finished. Reviewed and approved by Claude Opus with conditions, all met.
+- Before: `ranker.save()` skipped a new idea if any open idea had the same symbol, direction, strategy and model version, including ideas tagged `data_fault` or `pre_parity`. The BTC and ETH longs of 19 Dec 2026 would have blocked new ones until 22 Dec 18:17 UTC.
+- Now: one shared test, `db.COUNTABLE` (not `data_fault` and not `pre_parity`), is used by the duplicate check, every count and result, the ML kill switch and the queue of ideas sent to the AI reviewers.
+- The change is the same for every strategy. Tagged ideas are not edited: they stay open, settle normally and still never count. Both tags are set from creation time or the signal bar, never from an outcome.
+- Gates, scores, prices, stops, targets and checkpoints are unchanged.
