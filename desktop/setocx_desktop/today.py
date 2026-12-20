@@ -89,11 +89,12 @@ def why(e, now):
         out.append({"symbol": s, "display": vault.display(s), "kind": kind, "text": t})
     _why.update(key=key, data=out); return out
 
+def us_opens(now): return datetime.fromtimestamp(int(market._calendar().next_open(pd.Timestamp(now, unit="s", tz="UTC")).timestamp()), UK).strftime("%A at %H:%M") + " UK time"
+
 def empty_text(w, now):
     shut, none = ([x for x in w if x["kind"] == k] for k in ("closed", "nodata")); parts = []
     if shut:
-        opens = int(market._calendar().next_open(pd.Timestamp(now, unit="s", tz="UTC")).timestamp())
-        parts.append(f"The US market is closed, so stocks can't give ideas until it opens on {datetime.fromtimestamp(opens, UK).strftime('%A at %H:%M')} UK time")
+        parts.append(f"The US market is closed, so stocks can't give ideas until it opens on {us_opens(now)}")
     parts += [f"{x['display']}: {x['text']}" for x in w if x["kind"] not in ("closed", "idea", "nodata")][:6]
     if none: parts.append("No prices received yet for " + ", ".join(x["display"] for x in none))
     return ". ".join(parts) + "." if parts else "Every idea that passed the checks is already being tracked."
@@ -112,6 +113,21 @@ def _state(d, t):
 
 def _left(i): return int(datetime.fromisoformat(i["expiresAt"].replace("Z", "+00:00")).timestamp())
 def _out(i): return i.get("dataFault") or (i.get("opus") or {}).get("status") == "rejected"
+
+DAILY_PRACTICE = 5
+def todo(cards, acct, waiting, now, d0):
+    """The person's next steps, most useful first: [{"text", "go", "done"}]. Only what SETOCX knows; never a view on which trade to take."""
+    out = []; n = lambda k, w: f"{k} {w}{'' if k == 1 else 's'}"; new = [x for x in cards if not x["decision"] and x["canTrade"] and x["card"]["enough"]]; a, b = ([x for x in new if x["group"] == g] for g in ("idea", "near"))
+    if a: out.append({"text": f"Decide on {n(len(a), 'idea')} below: Paper trade or Skip", "go": None, "done": False})
+    elif b: out.append({"text": f"No full ideas right now. You can practise on {n(len(b), 'close idea')} below", "go": None, "done": False})
+    try: ready, k = bool(timemachine.result()), timemachine.practised(d0)
+    except Exception: ready, k = False, 0
+    if ready: out.append({"text": f"Practise on {DAILY_PRACTICE} old charts in the Time machine ({min(k, DAILY_PRACTICE)} of {DAILY_PRACTICE} today)", "go": "time", "done": k >= DAILY_PRACTICE})
+    m = len(acct["open"]) + waiting
+    if m: out.append({"text": f"Nothing to do for your {n(m, 'paper trade')}: {'it closes' if m == 1 else 'they close'} at the stop, the target or the time limit", "go": "paper", "done": True})
+    if market.us_status(now)["status"] == "open": out.append({"text": "The US market is open. Keep SETOCX open so it can find and record ideas", "go": None, "done": True})
+    else: out.append({"text": f"Open SETOCX on {us_opens(now)}, when the US market opens, and leave it running", "go": None, "done": False})
+    return out
 
 def overview(now=None):
     now = int(now or time.time()); paperbook.settle(now); bookdb.start(now); feed = review.apply_to_feed(api.feed()); d0 = int(datetime.fromtimestamp(now, UK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
@@ -135,7 +151,7 @@ def overview(now=None):
         m = forecast.models(now); leads = {}; fc = {s: {h: forecast.view(s, h, forecast.make(s, h, now, m, leads=leads)) for h in forecast.H} for s in dict.fromkeys([x["symbol"] for x in ideas + near + off] + config.STOCKS + config.CRYPTO)}
         w = why(e, now) if not ideas and not off else []; ov = vault.overview(now)
         mv = sorted([a for a in ov["assets"] if a["changePct"] is not None and abs(a["changePct"]) >= 1 and (a["state"] == "ok" or a["state"] == "closed" and a["asOf"] >= d0)], key=lambda a: -abs(a["changePct"]))
-        return {"generatedAt": now, "edge": paperbook.edge(e, now), "ready": [{k: r[k] for k in ("who", "ready", "text")} for r in paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)], "ideas": ideas, "near": near, "off": off, "empty": None if ideas else OFF_TEXT if off else empty_text(w, now), "forecasts": fc, "names": {s: config.NAMES.get(s, s) for s in fc},
+        return {"generatedAt": now, "todo": todo(cards, acct, len(d["waiting"]), now, d0), "edge": paperbook.edge(e, now), "ready": [{k: r[k] for k in ("who", "ready", "text")} for r in paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)], "ideas": ideas, "near": near, "off": off, "empty": None if ideas else OFF_TEXT if off else empty_text(w, now), "forecasts": fc, "names": {s: config.NAMES.get(s, s) for s in fc},
                 "vault": {"saved": len(ov["assets"]), "movers": [{k: a[k] for k in ("symbol", "display", "name", "price", "changePct", "state")} for a in mv[:8]], "alerts": [a for a in ov["alerts"] if a["triggeredAt"] and a["triggeredAt"] >= d0]},
                 "account": {**{k: acct[k] for k in ("equity", "cash", "profit", "profitPct", "winRate")}, "open": len(acct["open"]), "waiting": len(d["waiting"]), "closed": len(acct["closed"]), "goal": paperbook.GOAL}, "skipReasons": SKIP_REASONS}
 

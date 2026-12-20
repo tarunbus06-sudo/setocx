@@ -247,6 +247,10 @@ def score():
     g = lambda a: [x["r"] for x in l if x["action"] == a]; t, s = g("paper"), g("skip"); m = lambda x: {"n": len(x), "avgR": round(sum(x) / len(x), 3) if x else None, "won": round(sum(y > 0 for y in x) / len(x), 3) if x else None}
     return {"taken": m(t), "skipped": m(s), "text": "Answer at least 30 of each kind before this says anything." if min(len(t), len(s)) < 30 else "The ideas you took did better than the ones you skipped." if m(t)["avgR"] > m(s)["avgR"] else "The ideas you skipped did better than the ones you took."}
 
+def practised(since):
+    """How many old ideas the person decided on since then."""
+    with db() as c: return c.execute("SELECT COUNT(*) FROM practice WHERE answered_at>=?", (int(since),)).fetchone()[0]
+
 # ---------- page, voice, background ----------
 def pence(r): return f"{'lost' if r < 0 else 'made'} about {abs(r) * 100:.0f}p for every £1 it risked"
 

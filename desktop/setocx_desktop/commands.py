@@ -222,6 +222,10 @@ def read_signals():
     return say((f"Switched off because they keep losing: {', '.join(off)}." if off else "No kind of idea is switched off yet.") + " " + " ".join(f"{x['name']}: " + (f"off after {x['offAfter']} trades, {x['trades']} tracked since" if x["off"] else f"{x['trades']} finished") + (f", {x['avgR']:+.2f}R on average." if x["trades"] else ".") for x in l)
                + f" On past prices since {w['past']['from']}, the weakest kind was {w['name'].lower()}, {w['past']['avgR']:+.2f}R per trade.")
 
+def read_todo():
+    from . import today
+    l = today.overview()["todo"]; a = [x["text"] for x in l if not x["done"]] or ["You are done for today"]; return say(". ".join(a) + ". I can't tell you what to buy or sell.")
+
 def read_training(event=None):
     from . import timemachine as tm
     r = tm.result()
@@ -317,6 +321,7 @@ def parse(question, asset=None):
         if ev: return read_training(ev)
     if f(r"what (?:did|have) (?:the bot|you|setocx) learn(?:ed|t)? (?:from|on|in) (?:the )?(?:past|old (?:dates|events)|past (?:dates|events)|history|time machine)"): return read_training()
     if f(r"(?:let me |i want to |can i )?(?:practi[cs]e|train)(?: trading)? (?:on|with|in) (?:the )?(?:old|past)(?: \w+)?"): return go("time", "Opening the Time machine.")
+    if f(r"(?:so |ok |okay )?(?:what (?:should|do|must) i (?:have to |need to )?do(?: now| next| today)?(?: in setocx| here)?|what(?:'s| is) (?:my )?next(?: step)?)(?: now)?"): return read_todo()
     # look and feel
     if f(r"(?:(?:switch|change|turn|set|go|put)\s*(?:it|on|to|the)?\s*(?:to|on|into|theme to)?\s*)?(?:the\s+)?(dark|light|night|day)\s*(?:mode|theme)?(?:\s+on)?") and re.search(r"mode|theme|switch|change|turn", low):
         v = "dark" if re.search(r"dark|night", low) else "light"

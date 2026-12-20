@@ -379,7 +379,7 @@ def test_build_fills_only_its_own_file(m, built):
     p = tm.overview(SUN + 8 * DAY); assert p["ready"] and len(p["result"]["events"]) == 15 and str(res["trades"]) in p["headline"].replace(",", "")
 
 def test_practice_hides_the_answer_until_the_choice(m, built):
-    tm, _ = built; q = tm.question(now=SUN); s = json.dumps(q); assert not re.search(r"BTC|Bitcoin|coinbase|closed|\d{9,}", s) and "r" not in q and tm.question(now=SUN + 60)["id"] == q["id"]
+    tm, _ = built; q = tm.question(now=SUN); s = json.dumps({k: v for k, v in q.items() if k != "id"}); assert not re.search(r"BTC|Bitcoin|coinbase|closed|\d{9,}", s) and "r" not in q and tm.question(now=SUN + 60)["id"] == q["id"]
     a = tm.answer(q["id"], "skip", SUN); assert a["symbol"] == BTC and a["line"][:a["shown"]] == q["line"] and len(a["line"]) > a["shown"] and a["score"]["skipped"]["n"] == 1 and a["good"] == (a["r"] <= 0)
     with pytest.raises(tm.PracticeError): tm.answer(q["id"], "paper", SUN)
     assert tm.question(now=SUN)["id"] != q["id"]
@@ -424,3 +424,13 @@ def test_time_machine_does_not_take_over_other_questions(m, built):
 
 def test_training_survives_a_broken_file(m, tm, monkeypatch):
     monkeypatch.setattr(tm, "result", lambda: 1 / 0); tm.tick(SUN); assert "ZeroDivisionError" in tm.state["error"] and not tm.state["running"] and tm._busy.acquire(blocking=False); tm._busy.release()
+
+def test_today_says_what_to_do_next(m, built, monkeypatch):
+    tm, _ = built; now = SUN; idea("i1", at=now - 3 * H)
+    from tradebot import api
+    monkeypatch.setattr(api.time, "time", lambda: now); monkeypatch.setattr(m.today.time, "time", lambda: now)
+    t = m.today.overview(now)["todo"]; assert t[0]["text"].startswith("Decide on 1 idea below") and "(0 of 5 today)" in t[1]["text"] and "Monday at 14:30" in t[-1]["text"]
+    for _ in range(5): tm.answer(tm.question(now=now)["id"], "skip", now)
+    m.today.decide("i1", "paper", now=now); t = m.today.overview(now)["todo"]; assert t[0]["done"] and "5 of 5" in t[0]["text"] and "1 paper trade: it closes" in t[1]["text"]
+    for q in ("what should i do now", "so what should I do now?", "what's next?"): assert "can't tell you what to buy or sell" in m.commands.parse(q)["answer"]
+    monkeypatch.setattr(tm, "result", lambda: 1 / 0); assert m.today.overview(now)["todo"]
