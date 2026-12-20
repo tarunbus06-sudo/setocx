@@ -150,3 +150,26 @@ different stream from the live one (see Amendment 2), so it never switches anyth
 
 Result of the past-price replay (run once, 2026-12-20; 8,962 trades, 2020-01-15 to 2026-12-16, halves split at 2023-07-01): buy stocks -0.006R, sell stocks -0.108R, buy crypto +0.023R, sell crypto -0.036R. No kind met the test in both halves
 (sell stocks: first half p 0.108, second half p 0.0025), so none is called a losing kind. Simulated ready check, one trade a day for 200 days: a trader with no edge passes at some point in 1.7% of 600 runs, +0.2R per trade in 73%, +0.3R in 98%.
+
+## Amendment 8: the time machine, training on past dates (2026-12-20 19:20 UTC, before any result by event or by market situation was looked at)
+
+Virtual trades on old dates (replay-v1), in `desktop/setocx_desktop/timemachine.py` and its own file `training.db`. Nothing in the engine changes, and no replayed trade ever counts for the paper
+account, the ready check, the switch-off, the trade-memory rules or the stop rule: those need results from days nobody had seen yet.
+
+**The replay.** The champion's price rules run hour by hour over all stored prices (coins since January 2020, stocks since 27 July 2020), with the same simulator and costs as live. Each decision uses only
+completed bars up to that hour. Stored headlines start on 29 April 2026, so the replay runs **without the news check** and differs from live ideas. Old events are fixed date ranges, each with a fresh £10,000 account.
+
+**Situations.** Known at the hour of the idea, from the last completed day of the leader (SPY for stocks, BTC for crypto): *up* = its close is above its 50 day average; *rough* = the volatility of its
+last 20 daily moves is above the median of that measure over the 250 days before (at least 60 of them). This gives four situations (calm rise, rough rise, calm fall, rough fall) times four kinds of ideas: 16 cells, no others.
+
+**Training and locked period.** Training: ideas up to 2024-06-30 23:59 UTC whose result was known by then. Locked: ideas from 2024-07-01 to 2026-12-18. The locked period is looked at once, by this procedure.
+1. In training, a cell is *picked* as avoid (or prefer) if it has at least 100 trades on at least 40 days and its average is below (above) zero with p below 0.05, resampling whole days.
+2. A picked cell is *confirmed* if in the locked period it has at least 50 trades on at least 20 days and the same sign with p below 0.05 / (number of picked cells).
+3. Reported in every case: the average of all locked trades, and of the locked trades left after taking out every cell picked as avoid, with a paired bootstrap.
+
+Only confirmed cells are used: a confirmed avoid puts an idea last on Today with a warning, a confirmed prefer adds a note. Neither blocks an idea or changes an account. The replay is repeated every week
+with the newest prices. A confirmed cell is withdrawn when its latest 30 trades after 2026-12-18 point the other way on average.
+
+**Not a clean first look.** The same history was used for the ML study (Amendment 2) and for the averages by kind (Amendment 7), so the locked period was already seen in total, though never by situation. A confirmed cell is a lead, not proof.
+
+**Practice on old dates.** The person can decide on replayed ideas with the asset and the date hidden. The result is shown only after the choice. The score compares the ideas taken with the ideas skipped and is kept apart from the paper account.
