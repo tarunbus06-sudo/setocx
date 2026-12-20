@@ -125,3 +125,26 @@ clear after 200, or if an active rule loses its advantage over its latest 30 tra
 unchanged: better on unseen data after costs, or nothing changes.
 
 Changing a number here needs a new amendment and starts the evidence again.
+
+## Amendment 7: the "Ready for real money?" check and the switch-off for losing kinds of ideas (2026-12-20 19:00 UTC, before any paper trade finished and before the history below was looked at by kind)
+
+Nothing in the engine changes. Both parts live in `desktop/setocx_desktop/trust.py`, read stored trades and are replayed from them every time.
+
+**Ready check (ready-v1).** Judged for two accounts: the person and the bot. An account is looked at only when it has finished 50, 100, 200 or 400 trades (the bot: 200 or 400, as in the stop rule).
+Between two looks nothing can turn it green. At a look every point must hold:
+1. at least 56 days since the paper account started, and finished trades that opened on at least 20 different days;
+2. the average result after costs is above zero, with p below 0.0125 (four looks; the bot 0.025, two looks), resampling whole days;
+3. the account has made more than SPY bought and held over the same time;
+4. the biggest drop of the account so far is at most 10%;
+5. the total is still above zero without its best 5% of trades (rounded up), so it does not rest on a few lucky ones.
+
+Green lasts only while points 3 and 4 hold today and the latest 30 trades are above zero on average. Otherwise it goes back to "not yet" until the next look. It is a test of practice results.
+It is never a promise, and SETOCX still has no broker connection.
+
+**Switch-off (off-v1).** Four fixed kinds: buy stocks, sell stocks, buy crypto, sell crypto. Evidence is every finished idea that passed the bot's rules since the paper account started (`all_candidates`),
+shown or not. A kind is looked at after 30, 60, 100 and 200 trades opened on at least 20 different days. It is switched **off** if its average is below zero with p below 0.0125. This is looser than for a rule,
+because a wrong switch-off costs little: the ideas are still tracked, still shown in their own list and can still be practised. It is switched **on** again when its latest 30 trades opened after the
+switch-off are above zero on average (looked at every 10 trades). Its evidence then starts again. A kind that is off leaves "Ideas worth a look" and the "bot + memory" account. The champion, its record and the weekly training keep it.
+
+**Past prices, shown but not used.** For each kind, the champion's price rules are replayed on the stored history since 2020 without the news check, because old headlines are not available. This is a
+different stream from the live one (see Amendment 2), so it never switches anything off. It is called a losing kind only if its average is below zero with p below 0.0125 in both halves of the time, each with at least 200 trades.
