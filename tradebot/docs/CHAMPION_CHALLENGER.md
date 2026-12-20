@@ -1,0 +1,98 @@
+# SETOCX learning loop: champion vs challenger (pre-registration v1)
+Written 2026-12-19 18:35 UTC by Opus lead, before any challenger run. Paper only. No real-money trading. The bot never places orders.
+
+## Roles
+- **Champion**: the live rules shown on the dashboard. Starts as frozen `rules-v1.3`.
+- **Challenger**: re-learned every week from data before the week's cutoff. It runs in shadow (paper-tracked, shown only in Analytics > Challenger) and is never on the top list unless promoted.
+- **Opus**: writes a weekly review note. It cannot change rules mid-week. It may propose new feature ideas, but they only enter a *future* pre-registration.
+
+## Weekly cycle (runs Sunday 00:00 UTC; markets closed except crypto)
+1. **Cutoff** C = Sunday 00:00 UTC. Snapshot the DB, and store the data hash plus the latest timestamp used per source.
+2. **Retrain challenger** on data with timestamp < C only. Search space, fixed now and not to be widened during weeks 1–3:
+   - news weight {0.2, 0.35, 0.5} × min score {20, 35, 50} × stop {1.0, 1.25} × daily ATR. Target rule unchanged: min(2R, dATR·√days).
+   - Selection: walk-forward over the last 24 months before C (tune 12m, test 1m, roll). Pick by OOS avgR net of costs, minimum 100 OOS trades.
+3. **Shadow week W+1**: champion and challenger both generate and paper-track ideas with the same costs, fills (next bar open), gap rules and dedupe.
+4. **Scorecard** (Analytics, every Sunday): week and cumulative: trades, hit rate, avgR, PF, max DD, vs random baseline. Champion and challenger are shown side by side, on the same symbols and time window.
+
+## Promotion rule (all must hold; at most one promotion per week)
+a) Challenger walk-forward OOS (12 months before C): ≥ 200 trades, avgR ≥ champion's + 0.05R on the same period, paired bootstrap p < 0.05.
+b) Challenger beats the random baseline on that OOS period (p < 0.05).
+c) Challenger's cumulative forward shadow record has ≥ 30 trades and its avgR is not below the champion's on the same window.
+d) The challenger differs from the champion (no re-promotion of identical params).
+If promoted, the new champion is `rules-v1.3.wN` and goes live Monday. The old champion becomes a shadow for 2 weeks, so a rollback is possible under the same rule.
+
+## Stop rule (unchanged, evaluated on the SYSTEM)
+The forward record that counts is "whatever the champion was each day". That is valid because the promotion process is pre-registered. At ≥ 200 forward trades AND ≥ 8 weeks: if neither the system record nor the Opus-confirmed subset beats random at p < 0.025, signal development stops and SETOCX stays a research and journaling tool.
+
+## Weeks 1–3 ("intensive")
+- Weekly cycle as above, plus a written weekly review (Opus) of what failed, which gate dropped ideas, and data issues.
+- Data and bug fixes are allowed at any time (logged). Rule changes happen only via promotion.
+- Extra measurement only (doesn't change what is shown): paper-track **all** gate-passing candidates, not just the top 5, as a separate "all-candidates" record. More trades means faster evidence.
+- After week 3: same cycle continues weekly; a new pre-registration (v2) may add new features proposed during weeks 1–3.
+
+## Honest limits
+- 3 weeks gives roughly 50–150 forward trades. That isn't enough to prove an edge. Expect 0 or 1 promotions. That's the guard working, not a failure.
+- "Self-improving" here means disciplined re-fitting on growing data with strict promotion. Weekly rule changes on small samples would chase noise.
+- An LLM cannot be backtested (it has seen past outcomes). Opus and local-model reviews are judged on forward records only.
+
+## Build checklist (engine)
+1. `tradebot/learn.py`: `retrain(cutoff)` → params + walk-forward metrics, stored in `challenger_runs(id, cutoff, data_hash, params, metrics, created_at)`.
+2. `strategy` column on ideas: `champion` | `challenger` | `spike` | `all_candidates`; `model_version` per idea.
+3. Weekly job in the desktop refresh loop (Sunday 00:00 UTC, idempotent; catch up if the PC was off).
+4. `promote()` implementing rules a–d exactly. Log the decision with every number, even when it doesn't promote.
+5. `/api/analytics`: `challenger` scorecard, `promotions[]`, `systemRecord`, and `paperProgress` against the stop rule.
+6. Tests: no data ≥ cutoff used in retrain; promotion rule edge cases; catch-up after a missed Sunday; rollback; the frozen snapshot test now applies to the *current champion*.
+
+## Amendment 1 (2026-12-19 18:45 UTC, before any real challenger run)
+Reason: news history starts 29 Apr 2026, so a 12m tune window gives no OOS news+price trades and the loop could never promote. This is a data-availability fix, not a reaction to results.
+- Walk-forward: **expanding** tune window starting at news start (min 3 months), test 1 month, roll. Challenger params at C = best OOS-selection on all data before C (min 100 trades).
+- Rule (a) and (b) use this walk-forward OOS record (still ≥ 200 trades, +0.05R, paired p < 0.05). Expect no eligible promotion until the OOS record reaches 200 trades.
+- Paired bootstrap: pair by UTC signal day; p = share of resamples with diff ≤ 0; any missing number fails the rule.
+- Week 1 cannot promote (rule c needs ≥ 30 earlier shadow trades with the same params).
+- Stop-rule counter spans all rules-v1.3* versions; filled trades only.
+- Opus-confirmed subset: computed in the desktop layer (ai_analysis verdicts joined to champion ideas) and reported beside systemRecord. Not null.
+
+## Amendment 2: ML meta-label challenger `challenger_ml` (2026-12-19 18:55 UTC, before any ML run)
+Source proposal: DECISION_MODEL_PLAN.md (approved with the changes below; where they differ, this amendment wins).
+- **Base stream**: the v1.3 *price-only* candidate stream (price gate + cost gate, no news gate). This is the only stream with enough history (2020+). The champion's news+price stream is too thin to train on, and training on one stream then applying to another is a distribution shift.
+- **Model**: one LightGBM binary classifier, params exactly as in the proposal (num_leaves ≤ 15, min_data_in_leaf ≥ 50, max_depth 4, feature_fraction 0.7, ≤ 300 trees, early stopping on the purged validation fold, seed fixed, monotone: cost/R ↑ ⇒ p ↓). No other model family.
+- **Label**: 1 if net R > 0 under paper.simulate (costs, next-bar-open fill, gap rules), else 0.
+- **Features**: the ~12 price features in the proposal, frozen by name and hash. News features are NOT allowed until a later amendment.
+- **Calibration**: isotonic on a held-out purged fold (Platt if < 500 rows). Threshold ∈ {0.50, 0.55, 0.60}, chosen inside the tune window only.
+- **Validation**: purged + embargoed (5 trading days) expanding walk-forward from 2020, test 1 month.
+- **Promotion for challenger_ml**: rules a–d apply, with these changes:
+  - (a′) compare against the **unfiltered price-only base on the same candidates**: ≥ 200 OOS kept trades, avgR ≥ base + 0.05R, paired bootstrap p < 0.025 (Bonferroni: two challengers now run each week).
+  - (e) **absolute edge**: OOS kept-trade avgR > 0 net of costs, bootstrap p < 0.025. A filter that only loses less is not promoted.
+  - (b) beats the random baseline at p < 0.025.
+  - (c) ≥ 30 forward shadow kept trades, avgR not below the unfiltered base on the same window.
+  - The param challenger's rule (a) now also uses p < 0.025 for the same Bonferroni reason.
+- **If promoted**: the champion becomes "price-only + ML filter" (rules-v1.4-ml). That changes what SETOCX shows, so the dashboard must say so. The old champion stays in shadow for 2 weeks for rollback.
+- **Guardrails outside the model** (proposal list, unchanged): paper only, cost gate, max 5/day, fixed stop/target, kill switch if the 20-trade rolling avgR < -0.5R.
+- **Expectation**: no promotion in weeks 1–3 is the likely and acceptable outcome.
+
+## Amendment 3 (2026-12-19 19:25 UTC) — decision threshold for challenger_ml
+Why: the first real run (kept 136 of 8,218 at -0.028R vs base -0.029R) exposed a design error. With a ~43% base rate and R:R about 1.7–2, the fixed probability grid {0.50, 0.55, 0.60} is the wrong decision rule. A trade is worth taking when its expected R is positive, not when p > 0.5. This fix comes from decision maths, not from searching results. Because that OOS period has now been seen, promotion still also needs forward shadow evidence (rule c), and every rule stays at p < 0.025.
+- Take a candidate if: p × RR − (1 − p) − costR > m, i.e. p > (1 + costR + m) / (1 + RR), using that candidate's own RR and costR.
+- Margin grid m ∈ {0.00, 0.05, 0.10} R, chosen inside the tune window only. This replaces the {0.50, 0.55, 0.60} grid.
+- Diagnostic (reported, not used for selection): OOS decile lift table of calibrated p against realised net R and win rate. If the deciles show no monotone lift, the report must say "model has no ranking skill", whatever the threshold.
+
+## Amendment 4: AI council in front of Opus (2026-12-19 23:00 UTC, before the first council run)
+Source: Opus lead review of the Ask SETOCX thread; the user asked for it. The council is a cost and queue filter. It does not change the engine, its gates, its prices or what is paper-tracked.
+- **Every engine idea stays paper-tracked whatever any AI says.** Council and Opus verdicts only change what the dashboard shows and what Opus is asked to review.
+- **Council** (new, desktop layer): for ideas that passed the engine gates and are in Opus's queue, Gemini and NVIDIA each judge independently (round 1), then each sees the other's reasoning and gives one rebuttal and a final verdict (round 2). Hard caps: 5 ideas per batch, 1 call per model per round (4 calls per batch), 2 rounds, an overall time limit; any failure or timeout means no council decision and today's path (Opus sees the idea). It needs both keys; with fewer it is off.
+- **Skip rule**: if both final verdicts are reject or downgrade, the idea skips Opus ("council skip", logged with the full transcript). Any confirm, or any split, goes to Opus.
+- **Audit sample**: a seeded, deterministic 1 in 5 of council-skipped ideas goes to Opus anyway, logged as `audit`, so false rejects can be measured. The seed is stored with the decisions.
+- **The council can only remove ideas from Opus's queue.** It never raises rank, never confirms on its own, never overrides Opus. The UI shows the Opus verdict; a council-skipped idea shows "Council rejected (Opus not asked)" and sits at the bottom of the watchlist like an Opus reject. If Opus reviews it (audit), the Opus verdict wins.
+- **decision_path_version**: every council decision row stores `decision_path_version` (`opus-only-v1` before this amendment, `council-v1` after). Opus never sees the council's reasoning (no anchoring).
+- **Stop rule**: the Opus-confirmed subset is reported per decision_path_version (`/api/council/summary`), never pooled across versions. The champion record itself is unchanged.
+- **Reporting**: `/api/council/summary` lists skipped, shortlisted, audited ideas, and (once trades close) forward results by outcome, with the audit group as the false-reject check.
+- **News and voice roles** (no effect on decisions): Gemini writes news notes when its key is set (NVIDIA otherwise); NVIDIA is the default for the Ask SETOCX voice assistant.
+- **Clarification (23:01 UTC, Opus lead)**: for the 8-week stop rule, the Opus-confirmed subset evaluated is `council-v1` (`opus-only-v1` holds almost no trades). Audit-sampled ideas that Opus confirms count in it. Council-skipped, non-audited ideas do not.
+
+## Data-quality rule DQ-1: stale feed guard (2026-12-20 00:15 UTC)
+A data fix, not a rule change. It applies identically to live and backtest.
+- A crypto bar is FROZEN if, in 2 or more consecutive 1h bars, volume = 0 or high = low = open = close.
+- A symbol is STALE if its latest bar is frozen, or its last real trade is older than 2 bars, or (when a second source is available, e.g. Kraken) its last close differs from the second source by more than 0.5%.
+- Stocks are checked only inside regular US session hours.
+- STALE symbol: no new ideas (logged "skipped: stale feed"), the sidebar source dot turns red, and open ideas are not settled on frozen bars (they settle on the next good bar).
+- Ideas created from frozen data (e.g. BTC/ETH 19 Dec 2026 16:00–18:00 UTC) are tagged `data-fault` and left out of all forward counts.

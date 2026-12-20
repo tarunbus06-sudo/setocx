@@ -45,7 +45,7 @@ def _cols(conn, table):
 
 def _needs_migration(conn):
     ideas = _cols(conn, "ideas")
-    return any(c not in ideas for c in ("strategy", "p_take", "ml_kept", "pre_parity")) or "kind" not in _cols(conn, "challenger_runs") or "kind" not in _cols(conn, "promotions") \
+    return any(c not in ideas for c in ("strategy", "p_take", "ml_kept", "pre_parity", "data_fault")) or "kind" not in _cols(conn, "challenger_runs") or "kind" not in _cols(conn, "promotions") \
         or conn.execute("SELECT 1 FROM ideas WHERE strategy='news+price' LIMIT 1").fetchone() is not None
 
 def _migrate(conn):
@@ -61,6 +61,9 @@ def _migrate(conn):
         if "pre_parity" not in _cols(conn, "ideas"):           # ideas that exist when this column is first added were stopped with a short-history daily ATR: not evidence
             conn.execute("ALTER TABLE ideas ADD COLUMN pre_parity INTEGER DEFAULT 0")
             conn.execute("UPDATE ideas SET pre_parity=1")
+        if "data_fault" not in _cols(conn, "ideas"):           # rule DQ-1: ideas made from frozen exchange prices never count
+            conn.execute("ALTER TABLE ideas ADD COLUMN data_fault INTEGER DEFAULT 0")
+            from . import dq; dq.tag_faults(conn)
         if "kind" not in _cols(conn, "challenger_runs"):       # (cutoff) was unique; now (cutoff, kind) so two challengers can run each Sunday
             conn.execute("ALTER TABLE challenger_runs RENAME TO challenger_runs_old")
             conn.execute("CREATE TABLE challenger_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, cutoff INTEGER, data_hash TEXT, params TEXT, metrics TEXT, created_at INTEGER, "
@@ -81,7 +84,8 @@ def _migrate(conn):
 def connect(path=None):
     conn = sqlite3.connect(path or config.DB_PATH)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
+    from . import dq
+    conn.executescript(SCHEMA + dq.DDL)
     _migrate(conn)
     return conn
 

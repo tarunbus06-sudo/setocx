@@ -252,6 +252,17 @@ def fetch_days(conn, sym, source, usual):
     last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source=?", (sym, config.TIMEFRAME, source)).fetchone()[0]
     return usual if last is None else max(usual, min(DEPTH_DAYS, int((time.time() - last) // 86400) + 2))
 
+def second_source(conn, now=None, fetch=None):
+    """Kraken's close of each coin's last completed bar, once per bar: rule DQ-1 compares it with the main source. Real Kraken trades only."""
+    now = int(now or time.time()); bar = config.BAR_SECONDS; n = 0
+    for sym in config.CRYPTO:
+        r = conn.execute("SELECT ts, source FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT 1", (sym, config.TIMEFRAME, bar, now)).fetchone()
+        if not r or r["source"] != "coinbase" or conn.execute("SELECT 1 FROM second_source WHERE symbol=? AND ts=?", (sym, r["ts"])).fetchone():
+            continue
+        rows = [(x[0], x[2], x[6], "kraken") for x in (fetch or kraken_candles)(sym, days=1) if x[2] + bar <= now and x[7] and x[7] > 0]
+        conn.executemany("INSERT OR REPLACE INTO second_source VALUES(?,?,?,?)", rows); db.ok(conn, "kraken"); n += len(rows)
+    return n
+
 def run_ingest(conn):
     n_c = n_n = 0
     try:
@@ -264,6 +275,10 @@ def run_ingest(conn):
                 rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows); break
             except Exception as e:
                 db.err(conn, name, e)
+    try:
+        second_source(conn)
+    except Exception as e:
+        db.err(conn, "kraken", e)
     stock_done = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
         try:

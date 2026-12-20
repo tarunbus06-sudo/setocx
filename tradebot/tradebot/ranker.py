@@ -1,7 +1,7 @@
 """Rule-based scoring. Requires news AND price to agree; zero ideas is a valid result.
 Point-in-time: only COMPLETED bars (ts + bar <= asof) and news published <= asof are used."""
 import json, math, time, uuid
-from . import config, features
+from . import config, dq, features
 
 MAX_BARS = 10000          # bars loaded per symbol: the daily ATR(14) is Wilder-smoothed, so live needs ~1 year of history to equal the backtest value
 W = {"trend": 0.30, "momentum": 0.20, "news": 0.35, "volume": 0.15}
@@ -33,6 +33,8 @@ def price_components(f, w=None):
 def spike_idea(symbol, f, direction, z, now, setup=None):
     """Pre-registered news-spike variant (backtest only): same stop/target/cost rules as the main model."""
     setup = setup or config.DEFAULT_SETUP
+    if f.get("stale"):                                            # rule DQ-1 (backtest rows)
+        return None
     atr = f.get("stop_atr")
     if f.get("price") is None or atr is None or atr != atr or atr <= 0:
         return None
@@ -57,7 +59,7 @@ def evaluate(symbol, f, nstat, now, w=None, use_news=True, setup=None, allow_wat
     All pass -> signal buy/sell. Exactly one fails and allow_watch -> signal 'watch'. Otherwise None."""
     w = w or W
     setup = setup or config.DEFAULT_SETUP
-    if not f or any(f.get(k) is None or f[k] != f[k] for k in ("sma_ratio", "ret_24", "price")):
+    if not f or f.get("stale") or any(f.get(k) is None or f[k] != f[k] for k in ("sma_ratio", "ret_24", "price")):
         return None
     ns, n, ids = nstat[:3]
     npos, nneg = nstat[3] if len(nstat) > 3 else (0, 0)
@@ -162,6 +164,8 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, n
             (s, setup.timeframe, bar, asof, MAX_BARS))]
         if not candles or asof - candles[-1]["ts"] > config.STALE_BARS * bar:   # stale data guard
             continue
+        if dq.stale_reason(s, candles, asof, bar, dq.second_close(conn, s, candles[-1]["ts"])):      # rule DQ-1, logged by dq.check
+            continue
         news = [dict(r) for r in conn.execute(
             "SELECT n.id, n.sentiment, n.published_at FROM news n, json_each(n.symbols) j "
             "WHERE j.value=? AND n.published_at<=? AND n.published_at>?", (s, asof, asof - 48 * 3600))]
@@ -227,6 +231,8 @@ def rank_spike(conn, asof=None, setup=None, top=5):
         candles = [dict(r) for r in conn.execute(
             "SELECT * FROM (SELECT * FROM candles WHERE symbol=? AND timeframe=? AND ts+?<=? ORDER BY ts DESC LIMIT ?) ORDER BY ts", (s, setup.timeframe, bar, asof, MAX_BARS))]
         if len(candles) < 40 or asof - candles[-1]["ts"] > config.STALE_BARS * bar or candles[-1]["ts"] - candles[-2]["ts"] != bar:
+            continue
+        if dq.stale_reason(s, candles, asof, bar, dq.second_close(conn, s, candles[-1]["ts"])):
             continue
         rows = conn.execute("SELECT n.id, n.sentiment, n.published_at FROM news n, json_each(n.symbols) j WHERE j.value=? AND n.published_at<=? ORDER BY n.published_at",
                             (s, asof)).fetchall()

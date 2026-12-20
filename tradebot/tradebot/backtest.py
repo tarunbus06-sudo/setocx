@@ -1,11 +1,11 @@
 """M4 backtest harness. Reuses ranker.evaluate (signals) and paper.simulate (fills, gaps, costs) so backtest == live logic.
 Point-in-time: signal at time t uses bars with ts+15m <= t and news published <= t; fill at first bar open >= t.
 Walk-forward: tune on trailing N months, test next month, roll; last K months are a holdout evaluated once."""
-import argparse, bisect, json, math, time
+import argparse, bisect, json, math, sqlite3, time
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
-from . import config, db, features, ingest, paper, ranker
+from . import config, db, dq, features, ingest, paper, ranker
 
 H = 3600
 P_THRESHOLD = 0.025          # Bonferroni: two pre-registered tests (news+price walk-forward, news-spike) on the same data
@@ -39,6 +39,14 @@ def month_of(ts):
     return pd.Timestamp(ts, unit="s", tz="UTC").strftime("%Y-%m")
 
 # ---------------- data ----------------
+def _with_second_source(conn, sym, df):
+    """Adds alt_close (Kraken's close of the same bar) where the live loop stored one, so rule DQ-1 sees the same data as live."""
+    try:
+        alt = dict(conn.execute("SELECT ts, close FROM second_source WHERE symbol=?", (sym,)).fetchall())
+    except sqlite3.OperationalError:                                  # history files have no such table
+        return df
+    return df.assign(alt_close=df["ts"].map(alt).astype(float)) if alt else df
+
 def load_db(conn, setup=None):
     setup = setup or config.DEFAULT_SETUP
     bars, news = {}, {}
@@ -46,7 +54,7 @@ def load_db(conn, setup=None):
         df = pd.read_sql_query("SELECT ts,open,high,low,close,volume FROM candles WHERE symbol=? AND timeframe=? ORDER BY ts",
                                conn, params=(sym, setup.timeframe))
         if len(df) > 60:
-            bars[sym] = df; news[sym] = []
+            bars[sym] = _with_second_source(conn, sym, df); news[sym] = []
     for r in conn.execute("SELECT id,symbols,sentiment,published_at FROM news ORDER BY published_at"):
         for s in json.loads(r["symbols"]):
             if s in news:
@@ -89,10 +97,13 @@ def decision_table(bars, news, setup=None, spike=False):
         # 15m comparison: decide on the hour only
         idx = np.arange(len(ts)) if BAR >= H else np.nonzero(((ts + BAR) % H) == 0)[0]
         recs = F.iloc[idx].to_dict("records")
+        stale = dq.stale_mask(sym, df, BAR)
         sp = spike_stats(ts[idx] + BAR, pub, sent, df["open"].values[idx], df["close"].values[idx]) if spike else None
         for k_, (i, f) in enumerate(zip(idx, recs)):
             if i < 40:
                 continue
+            if stale[i]:
+                f["stale"] = True                                     # rule DQ-1: no idea from this bar
             t = int(ts[i]) + BAR
             lo = bisect.bisect_right(pub, t - 48 * H); hi = bisect.bisect_right(pub, t)     # published <= t only
             n = hi - lo
@@ -107,10 +118,17 @@ def decision_table(bars, news, setup=None, spike=False):
     table.sort(key=lambda r: r[0])
     return table
 
-def bar_rows(bars):
-    rows = {s: df.to_dict("records") for s, df in bars.items()}
+def bar_rows(bars, bar=H):
+    rows = {s: dq.mark(s, df.to_dict("records"), bar) for s, df in bars.items()}
     tsl = {s: df["ts"].tolist() for s, df in bars.items()}
     return rows, tsl
+
+def _until_settled(rows, ts, t, expires_at):
+    """The bars an idea can live on: from t to the first bar after expiry, or further if the feed had stopped (rule DQ-1)."""
+    e = bisect.bisect_left(ts, expires_at) + 1
+    while e < len(rows) and rows[e - 1].get("frozen"):
+        e += 1
+    return rows[bisect.bisect_left(ts, t):e]
 
 # ---------------- simulation ----------------
 def run_generic(table, rows, tsl, setup, make_ideas, top=5):
@@ -128,8 +146,7 @@ def run_generic(table, rows, tsl, setup, make_ideas, top=5):
             sym, d = idea["symbol"], idea["direction"]
             if open_until.get((sym, d), 0) > t:                     # dedupe: one open idea per symbol+direction
                 continue
-            j = bisect.bisect_left(tsl[sym], t)
-            sl = rows[sym][j:bisect.bisect_left(tsl[sym], idea["expires_at"]) + 1]
+            sl = _until_settled(rows[sym], tsl[sym], t, idea["expires_at"])
             if not sl or sl[-1]["ts"] < idea["expires_at"] - 2 * setup.bar_seconds - 3 * 86400 * (idea["asset_class"] == "stock"):
                 continue                                              # data ends before the idea could resolve
             r = paper.simulate(d, idea["asset_class"], idea["entry"], idea["stop"], idea["target"], t, idea["expires_at"], sl, idea["expires_at"])
@@ -237,12 +254,12 @@ def random_baseline(trades, rows, tsl, rng, setup=None, k=20, boot=500):
     for x in trades:
         ts = tsl[x["symbol"]]; lo, hi = bisect.bisect_left(ts, trades_min_t(trades)), bisect.bisect_right(ts, trades_max_t(trades))
         ttl = setup.ttl_h[x["asset_class"]] * H
-        cand = [i for i in range(lo, hi) if (BAR >= H or (ts[i] + BAR) % H == 0) and ts[i] + ttl < ts[-1]]
+        cand = [i for i in range(lo, hi) if (BAR >= H or (ts[i] + BAR) % H == 0) and ts[i] + ttl < ts[-1] and not rows[x["symbol"]][i].get("frozen")]
         if not cand:
             continue
         pool = []
         for i in rng.choice(cand, size=min(k, len(cand)), replace=False):
-            t = ts[i] + BAR; j = bisect.bisect_left(ts, t); sl = rows[x["symbol"]][j:bisect.bisect_left(ts, t + ttl) + 1]
+            t = ts[i] + BAR; sl = _until_settled(rows[x["symbol"]], ts, t, t + ttl)
             p = rows[x["symbol"]][i]["close"]; sgn = 1 if x["direction"] == "long" else -1
             r = paper.simulate(x["direction"], x["asset_class"], p, p * (1 - sgn * x["stop_pct"]), p * (1 + sgn * x["tgt_pct"]),
                                t, t + ttl, sl, t + ttl)

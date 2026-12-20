@@ -476,7 +476,7 @@ def shadow_cycle(conn, now, model, strategy_kept, version_kept, scored=None, lik
     Guardrails (guardrails.py) are applied last and override the model. Returns counts."""
     scored = scored if scored is not None else score_candidates(conn, now, model)[0]
     mg = model["margin"]
-    recent = [r["r_multiple"] for r in conn.execute("SELECT r_multiple FROM ideas WHERE strategy=? AND model_version LIKE ? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL ORDER BY closed_at", (strategy_kept, like))]
+    recent = [r["r_multiple"] for r in conn.execute("SELECT r_multiple FROM ideas WHERE strategy=? AND model_version LIKE ? AND status!='open' AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(data_fault,0)=0 ORDER BY closed_at", (strategy_kept, like))]
     kept_today = conn.execute("SELECT COUNT(*) c FROM ideas WHERE strategy=? AND model_version LIKE ? AND created_at>=?", (strategy_kept, like, _day_start(now))).fetchone()["c"]
     killed = guardrails.kill_switch_tripped(recent)
     if killed and not learn._meta_get(conn, "ml_kill"):

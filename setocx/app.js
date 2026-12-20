@@ -71,15 +71,16 @@ V.settings=()=>`<div class="pagehead"><div><h1>Settings</h1><p class="sub">Appea
  <div class="grid g11"><div class="stack">${card('Appearance',`<div class="field"><label>Theme</label>${SX.seg(['light','dark','system'],S.theme,'theme')}</div>`)}
  ${card('Preferences',`<div class="field"><label>Default chart period</label>${SX.seg(SX.PERIODS,S.defPeriod,'defperiod')}</div>`)}
  ${card('General',`<dl class="kv"><dt>Version</dt><dd>1.0.0 (design build)</dd><dt>Mode</dt><dd>Paper only, no execution</dd><dt>Markets</dt><dd>US stocks, crypto</dd><dt>Charts</dt><dd>TradingView Lightweight Charts™ by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView, Inc.</a></dd></dl>`)}</div>
- <div class="stack">${card('Data sources',`<table><tbody>${S.feed.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="r small mut">${SX.time(s.lastOkAt)}</td><td class="r"><span class="dot ${s.stale?'warn':'pos'}"></span>${s.stale?'Stale':s.standby?'Backup, not needed now':'OK'}</td></tr>`).join('')}</tbody></table>`)}
+ <div class="stack">${card('Data sources',`<table><tbody>${S.feed.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="r small mut">${SX.time(s.lastOkAt)}</td><td class="r"><span class="dot ${s.fault?'neg':s.stale?'warn':'pos'}"></span>${s.fault?esc(s.error):s.stale?'Stale':s.standby?'Backup, not needed now':'OK'}</td></tr>`).join('')}</tbody></table>`)}
  ${card('Engine API',`<div class="field"><label for="api">Base URL (optional)</label><input id="api" placeholder="http://localhost:8000" value="${esc(S.api)}"></div><button class="btn sec sm" data-act="apitest">Test connection</button><p class="small mut">${SX.live?'Connected to the engine.':'Engine not reachable, showing demo data.'} Save a URL and reload to switch.</p>`)}</div></div>`;
 
 /* ---------- shell ---------- */
-function status(){const f=S.feed;if(f.isDemo)return['warn','DEMO DATA','Not live'];if(!f.sources.length)return['warn','Connected','No sources reporting yet'];const st=f.sources.some(s=>s.stale);return st?['warn','Degraded','A source is stale']:['pos','Live Data','Updated '+SX.time(f.generatedAt)]}
-function shell(){const [d,t1,t2]=status();
+function status(){const f=S.feed;if(f.isDemo)return['warn','DEMO DATA','Not live'];if(!f.sources.length)return['warn','Connected','No sources reporting yet'];const bad=f.sources.find(s=>s.fault);if(bad)return['neg','Price feed problem',bad.error];const st=f.sources.some(s=>s.stale);return st?['warn','Degraded','A source is stale']:['pos','Live Data','Updated '+SX.time(f.generatedAt)]}
+const conn=()=>{const [d,t1,t2]=status();return`<div><b><span class="dot ${d}"></span>${t1}</b>${esc(t2)}</div>`};
+function shell(){
  return`<div class="app"><aside class="sidebar"><div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="var(--text)"/><path d="M10 24l5-6 4 3 7-9" stroke="var(--bg)" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="26" cy="12" r="2.4" fill="#6655E8"/></svg><div><b>SETOCX</b><small>Market intelligence</small></div></div>
  <nav class="nav" aria-label="Main">${NAV.map(([id,l,ic])=>`<a href="#/${id}" data-nav="${id}" title="${l}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>
- <div class="conn"><div><b><span class="dot ${d}"></span>${t1}</b>${t2}</div></div></aside>
+ <div class="conn">${conn()}</div></aside>
  <div class="main"><header class="header"><div class="search">${icon('search')}<input id="gs" type="search" placeholder="Search markets, stocks or news…" autocomplete="off" aria-label="Global search"><div class="results" id="gr"></div></div><span class="spacer"></span><span class="pill hide">Paper only</span>${demoPill()}<button class="iconbtn" data-act="toggletheme" aria-label="Toggle appearance">${icon(document.documentElement.dataset.theme==='dark'?'sun':'moon')}</button><span class="avatar" title="Profile">S</span></header>
  <main class="content" id="view"></main></div></div>`}
 function render(){const v=$('#view');SX.clearCharts();v.innerHTML=V[S.route]();document.querySelectorAll('[data-nav]').forEach(a=>a.classList.toggle('on',a.dataset.nav===S.route));
@@ -114,5 +115,5 @@ window.addEventListener('hashchange',route);
 let rt;SX.onUpdate=()=>{clearTimeout(rt);rt=setTimeout(()=>S.feed&&document.getElementById('view')&&!document.activeElement.matches('input,select')&&render(),150)};
 async function boot(keep){if(!keep){S.feed=await SX.loadFeed();if(!SX.universe.some(u=>u.symbol===S.asset))S.asset=(SX.universe[0]||{}).symbol||'SPY'}S.period=S.defPeriod;document.getElementById('root').innerHTML=shell();route();render()}
 SX.hook={S,V,render,toast,go,allIdeas,boot};
-applyTheme();boot().then(()=>{setInterval(async()=>{if(!SX.live)return;try{S.feed=await SX.loadFeed();SX.live&&!document.activeElement.matches('input')&&render()}catch(e){}},60000)});
+applyTheme();boot().then(()=>{setInterval(async()=>{if(!SX.live)return;try{S.feed=await SX.loadFeed();$('.conn').innerHTML=conn();SX.live&&!document.activeElement.matches('input')&&render()}catch(e){}},60000)});
 })(window.SX);

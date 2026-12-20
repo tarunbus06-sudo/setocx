@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from . import config, db, ranker, paper, ingest, market, news_tags, learn, learn_ml
+from . import config, db, dq, ranker, paper, ingest, market, news_tags, learn, learn_ml
 
 app = FastAPI(title="setocx")
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?", allow_methods=["GET", "POST"], allow_headers=["*"])
@@ -36,6 +36,10 @@ def sources(conn, now=None):
     for s in out:                                                       # an idle backup is not a fault
         if s["stale"] and BACKUP_OF.get(s["name"]) in fresh:
             s["stale"] = False; s["standby"] = True
+    for sym, d in dq.current(conn).items():                             # rule DQ-1: the source is up, but its prices have stopped or are wrong
+        for s in out:
+            if s["name"] == dq.SOURCE_NAME.get(d["source"], d["source"]):
+                s.update(stale=True, fault=True, error="; ".join(x for x in (s.get("error") if s.get("fault") else None, f"{sym}: {d['reason']}, new ideas are paused") if x))
     return out
 
 def last_close(conn, symbol):
@@ -55,6 +59,9 @@ def idea_from_row(conn, r):
          "evidenceFor": json.loads(r["evidence_for"] or "[]"), "evidenceAgainst": json.loads(r["evidence_against"] or "[]"),
          "dataAsOf": iso(r["data_as_of"]), "validation": r["validation"] or config.VALIDATION, "risk": json.loads(r["risk"] or "{}"),
          "priceHistory": history(conn, r["symbol"]), "status": r["status"], "modelVersion": r["model_version"], "strategy": r["strategy"] or "champion"}
+    if r["data_fault"]:
+        d["dataFault"] = True
+        d["evidenceAgainst"].insert(0, {"kind": "risk", "text": "Made while the exchange's prices were frozen. Not counted in any result."})
     if r["status"] != "open":
         d.update(exitPrice=r["exit_price"], returnPct=r["return_pct"], rMultiple=r["r_multiple"], closedAt=iso(r["closed_at"]))
     return d
@@ -171,7 +178,7 @@ def daily_closes(conn, sym, days=120):
 @app.get("/api/analytics")
 def analytics():
     conn = db.connect()
-    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 ORDER BY closed_at").fetchall()
+    closed = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy='champion' AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0 ORDER BY closed_at").fetchall()
     paper_out = None
     if closed:
         cum = peak = 0.0; eq, dd = [], []
@@ -188,7 +195,7 @@ def analytics():
     by_strategy["champion"] = {"modelVersion": block["challenger"]["champion"]["version"], "paperTrades": sysrec["metrics"]["trades"], "target": PAPER_TARGET,
                                "progressPct": sysrec["progressPct"], "since": sysrec["since"], "weeksElapsed": sysrec["weeksElapsed"], "minWeeks": config.FORWARD_MIN_WEEKS,
                                "hitRate": sysrec["metrics"]["hitRate"], "avgR": sysrec["metrics"]["avgR"], "pValue": (sysrec["vsRandom"] or {}).get("p_value"),
-                               "pThreshold": sysrec["pThreshold"], "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy='champion'").fetchone()[0],
+                               "pThreshold": sysrec["pThreshold"], "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy='champion' AND COALESCE(data_fault,0)=0").fetchone()[0],
                                "status": sysrec["status"]}
     by_strategy["news+price"] = by_strategy["champion"]               # legacy key for the dashboard
     o = sysrec["opusConfirmedSubset"]
@@ -200,16 +207,16 @@ def analytics():
     for strat in ("spike",):
         # the spike forward test stays frozen to its model version
         ver = config.DEFAULT_SETUP.model_version + "-spike"
-        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 ORDER BY closed_at", (strat, ver)).fetchall()
+        rows = conn.execute("SELECT * FROM ideas WHERE status!='open' AND strategy=? AND model_version=? AND filled_at IS NOT NULL AND r_multiple IS NOT NULL AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0 ORDER BY closed_at", (strat, ver)).fetchall()
         n = len(rows); rs = [r["r_multiple"] for r in rows]
-        first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=? AND COALESCE(pre_parity,0)=0", (strat, ver)).fetchone()[0]
+        first = conn.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=? AND model_version=? AND COALESCE(pre_parity,0)=0 AND COALESCE(data_fault,0)=0", (strat, ver)).fetchone()[0]
         weeks = round((time.time() - first) / (7 * 86400), 1) if first else 0.0
         reached = n >= PAPER_TARGET and weeks >= config.FORWARD_MIN_WEEKS
         by_strategy[strat] = {"modelVersion": ver, "paperTrades": n, "target": PAPER_TARGET, "progressPct": round(min(n / PAPER_TARGET, 1) * 100, 1),
                               "since": iso(first), "weeksElapsed": weeks, "minWeeks": config.FORWARD_MIN_WEEKS,
                               "hitRate": round(sum(1 for r in rows if r["return_pct"] > 0) / n, 3) if n else None,
                               "avgR": round(sum(rs) / n, 3) if n else None,
-                              "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy=? AND model_version=?", (strat, ver)).fetchone()[0],
+                              "open": conn.execute("SELECT COUNT(*) FROM ideas WHERE status='open' AND strategy=? AND model_version=? AND COALESCE(data_fault,0)=0", (strat, ver)).fetchone()[0],
                               "status": "checkpoint reached: review" if reached else "collecting (checkpoint = 200 trades AND 8 weeks, whichever is later)"}
     def run_json(bt):
         m = json.loads(bt["metrics"])

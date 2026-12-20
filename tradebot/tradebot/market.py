@@ -11,6 +11,11 @@ def _calendar():
         _cal = xc.get_calendar("XNYS")
     return _cal
 
+def session_open(now_ts):
+    """Opening time (epoch seconds) of the regular US session that is open at now_ts, or None."""
+    cal = _calendar(); now = pd.Timestamp(now_ts, unit="s", tz="UTC")
+    return int(cal.previous_open(now + pd.Timedelta(minutes=1)).timestamp()) if cal.is_open_on_minute(now, ignore_breaks=True) else None
+
 def us_status(now_ts=None):
     """-> {"status": open|closed|pre|post, "nextChangeAt": ISO}"""
     cal = _calendar()
