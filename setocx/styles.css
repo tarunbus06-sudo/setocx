@@ -74,3 +74,5 @@ td{padding:10px;border-bottom:1px solid var(--border);vertical-align:middle}tr:l
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 20px;border-radius:12px;font-weight:550;z-index:50;box-shadow:var(--shadow-hover)}
 @media(max-width:1180px){.app{grid-template-columns:72px 1fr}.brand div,.nav span,.conn div,.conn .t{display:none}.brand{justify-content:center;padding:0 0 var(--s3)}.nav a{justify-content:center}.sidebar{padding:var(--s3) 8px}.g4{grid-template-columns:repeat(2,1fr)}.g2,.g21,.g12{grid-template-columns:1fr}}
 @media(max-width:700px){.g4,.g11{grid-template-columns:1fr}.content{padding:16px}.header{padding:0 16px}.pill.hide{display:none}}
+/* phone-sized windows: wide tables scroll inside their own card, side-by-side blocks stack */
+@media(max-width:700px){.main,.content{min-width:0}.card{overflow-x:auto}.grid.g21>.card>.grid{grid-template-columns:minmax(0,1fr)!important}.grid.g21>.card>.grid>div{border-left:0!important;padding-left:0!important}.pagehead{flex-wrap:wrap}.cardhead{flex-wrap:wrap;gap:8px}}

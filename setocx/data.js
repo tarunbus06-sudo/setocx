@@ -15,7 +15,7 @@ const U=[ // universe
  ['AMZN','Amazon.com Inc.','stock',226.1,21,.007,.0004,'#0891B2'],['META','Meta Platforms','stock',601.5,22,.008,-.0002,'#2563EB']
 ].map(([symbol,name,assetClass,last,seed,vol,drift,color])=>({symbol,name,assetClass,last,seed,vol,drift,color}));
 const bySym=Object.fromEntries(U.map(u=>[u.symbol,u]));
-SX.universe=U;const extra={};SX.asset=s=>bySym[s]||extra[s]||{symbol:s,name:s,assetClass:/-USD$/.test(s)?'crypto':'stock',color:'#747987',last:NaN};SX.PERIODS=Object.keys(PERIODS);
+SX.universe=U;const extra={},metal={};SX.asset=s=>bySym[s]||extra[s]||metal[s]||{symbol:s,name:s,assetClass:/-USD$/.test(s)?'crypto':'stock',color:'#747987',last:NaN};SX.PERIODS=Object.keys(PERIODS);
 const demoPrices=(sym,period)=>{const u=bySym[sym];return pts(u.seed+Object.keys(PERIODS).indexOf(period)*100,period,u.last,u.vol,u.drift)};
 SX.changePct=a=>a&&!a.loading&&!a.noRef&&a.length>1&&a[0].c?(a[a.length-1].c/a[0].c-1)*100:null;
 const ago=m=>new Date(Date.now()-m*60000).toISOString();
@@ -66,14 +66,19 @@ const RNG={'1D':['1h','1w'],'1W':['1h','1w'],'1M':['1h','1m'],'3M':['1d','3m'],'
 const pc={},pend={},pt={};let an=null,simPos=[],simAcc=null,mk={};
 const hue=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return`hsl(${h} 45% 45%)`};
 SX.prices=(sym,period)=>{if(!SX.live)return demoPrices(sym,period);const k=sym+'|'+period;
- if(!pend[k]&&(!pc[k]||Date.now()-pt[k]>120000)){pend[k]=1;const[tf,r]=RNG[period];jf(`${bySym[sym]||!extra[sym]?'/api/prices/':'/api/vault/prices/'}${encodeURIComponent(sym)}?tf=${tf}&range=${r}`).then(a=>{a=a.map(p=>({t:sec(p.t),c:p.c}));pc[k]=period==='1D'?lastDay(sym,a):a}).catch(()=>{pc[k]=pc[k]||[]}).finally(()=>{pt[k]=Date.now();pend[k]=0;SX.onUpdate()})}
+ if(!pend[k]&&(!pc[k]||Date.now()-pt[k]>120000)){pend[k]=1;const[tf,r]=RNG[period];jf(`${bySym[sym]||!(extra[sym]||metal[sym])?'/api/prices/':'/api/vault/prices/'}${encodeURIComponent(sym)}?tf=${tf}&range=${r}`).then(a=>{a=a.map(p=>({t:sec(p.t),c:p.c}));pc[k]=period==='1D'?lastDay(sym,a):a}).catch(()=>{pc[k]=pc[k]||[]}).finally(()=>{pt[k]=Date.now();pend[k]=0;SX.onUpdate()})}
  if(pc[k])return pc[k];
  const l=SX.asset(sym).last,v=isFinite(l)?l:0,n=Math.floor(Date.now()/1000);return Object.assign([{t:n-60,c:v},{t:n,c:v}],{loading:true})};
 /* '1D' from hourly bars: coins = the last 24 hours (same start as the Vault), stocks = the last trading day, starting at the previous day's last price */
 const lastDay=(sym,a)=>{if(!a.length)return a;const t=a[a.length-1].t;if(SX.asset(sym).assetClass==='crypto'){const from=Math.min(t+3600,Date.now()/1000)-86400,n=a.findIndex(p=>p.t+3600>from);return n>0&&from-a[n-1].t-3600<10800?a.slice(n-1):Object.assign(a.slice(Math.max(0,n)),{noRef:true})}const d=Math.floor(t/86400)*86400,i=a.findIndex(p=>p.t>=d);return a.slice(Math.max(0,i-1))};
 /* saved Vault assets outside the engine's list: they can be opened in Markets and found by search, but never join SX.universe */
 SX.addAssets=l=>{for(const k in extra)delete extra[k];l.forEach(a=>{extra[a.symbol]={symbol:a.symbol,name:a.name,assetClass:a.assetClass,last:a.last==null?NaN:a.last,color:hue(a.symbol),seed:0}})};
-SX.extraAssets=()=>Object.values(extra).filter(a=>!bySym[a.symbol]);
+SX.extraAssets=()=>Object.values({...metal,...extra}).filter(a=>!bySym[a.symbol]);
+/* metals: funds that follow a metal. Shown in Markets without being saved, and never part of the engine's list */
+let metalCoins=[];
+SX.setMetals=(l,coins)=>{metalCoins=coins||[];l.forEach(a=>{metal[a.symbol]={...a,last:a.price==null?NaN:a.price,color:{GLD:'#B7860B',SLV:'#7C8794',PPLT:'#5B7C99',PALL:'#8A7F72',CPER:'#B4622D'}[a.symbol]||hue(a.symbol),seed:0}})};
+SX.metals=()=>Object.values(metal);SX.metal=s=>metal[s];SX.isMetal=s=>!!metal[s]||metalCoins.includes(s);
+SX.tabOf=s=>metal[s]?'metal':SX.asset(s).assetClass;
 SX.pricesReady=(sym,period)=>!SX.live||!!pc[sym+'|'+period]&&pc[sym+'|'+period].length>1;
 SX.analytics=()=>{if(!SX.live)return demoAnalytics();const b=(an&&an.benchmarks)||{};const n=a=>(a||[]).map(p=>({t:sec(p.t),c:p.c}));return{paper:an?an.paper:null,backtest:an?an.backtest:null,benchmarks:{SPY:n(b.SPY),BTC:n(b['BTC']||b['BTC-USD'])}}};
 SX.sim=new Proxy({},{get:(_,k)=>{if(!SX.live)return demoSim[k];

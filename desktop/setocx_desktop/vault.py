@@ -61,6 +61,11 @@ def engine():
     finally: c.close()
 
 # ---------- symbols ----------
+def _kept(c, sym):
+    """Bars are stored only for saved symbols and for the metals shown in Markets."""
+    from . import metals
+    return sym in metals.METALS or c.execute("SELECT 1 FROM assets WHERE symbol=?", (sym,)).fetchone()
+
 def in_engine(sym): return sym in config.STOCKS or sym in config.CRYPTO
 def display(sym): return sym[:-4] if sym.endswith("-USD") else sym
 
@@ -133,7 +138,7 @@ def store_rows(sym, rows, deep=False, now=None):
     """Saves bars for a saved symbol outside the engine's list. Yahoo bars (:30) are never mixed into Alpaca's (:00) hours."""
     now = int(now or time.time())
     with db(True) as c:
-        if not c.execute("SELECT 1 FROM assets WHERE symbol=?", (sym,)).fetchone(): return      # removed while the download was running
+        if not _kept(c, sym): return      # removed while the download was running
         if rows and rows[0][8] == "alpaca-iex": c.execute("DELETE FROM candles WHERE symbol=? AND source='yahoo'", (sym,))
         elif rows and rows[0][8] == "yahoo":
             last = c.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND source='alpaca-iex'", (sym,)).fetchone()[0]
@@ -144,7 +149,7 @@ def store_rows(sym, rows, deep=False, now=None):
 
 def note_error(sym, text, now=None):
     with db(True) as c:
-        if not c.execute("SELECT 1 FROM assets WHERE symbol=?", (sym,)).fetchone(): return      # removed meanwhile
+        if not _kept(c, sym): return      # removed meanwhile
         c.execute("INSERT INTO fetches(symbol,error,error_at) VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET error=excluded.error, error_at=excluded.error_at",
                   (sym, text, int(now or time.time())))
 
@@ -278,9 +283,10 @@ def add(text, asset_class, collection=None):
     return sym
 
 def remove(sym):
+    from . import metals
     with db(True) as c:
         _asset(c, sym)
-        for t in ("assets", "members", "alerts", "candles", "fetches"): c.execute(f"DELETE FROM {t} WHERE symbol=?", (sym,))
+        for t in ("assets", "members", "alerts") + (() if sym in metals.METALS else ("candles", "fetches")): c.execute(f"DELETE FROM {t} WHERE symbol=?", (sym,))
 
 def update(sym, starred=None, note=None, collections=None):
     with db(True) as c:
@@ -422,7 +428,10 @@ def backfill():
 def start_backfill(): threading.Thread(target=backfill, daemon=True).start()
 
 def tick():
-    refresh(); start_backfill(); return check_alerts()
+    refresh(); n = check_alerts(); start_backfill()
+    from . import metals
+    metals.tick()                                                            # after the alerts, so a slow metals source never delays them
+    return n
 
 def loop():
     """Own thread, so a long AI review in the engine's loop never delays Vault prices or alerts, and a Vault problem never stops the engine."""

@@ -1,8 +1,9 @@
-"""Routes for Ask SETOCX. Read-only toward trading data: /chat reads and answers; the only writes are the assistant's own provider choice
-(from Settings) and nothing else. No order, rule, decision or paper-test endpoints exist here."""
+"""Routes for Ask SETOCX. Read-only toward trading data: /chat reads and answers, and may return an action from the fixed list in commands.py.
+The page carries it out (a change to the Vault only after the user says Yes). The only writes here are the assistant's own provider choice
+(from Settings). No order, rule, decision or paper-test endpoints exist here."""
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from . import assistant, gemini, keystore, routes, store
+from . import assistant, commands, gemini, keystore, routes, store
 
 router = APIRouter()
 
@@ -25,8 +26,8 @@ class TestBody(BaseModel):
 @router.get("/api/assistant/status")
 def status():
     c = store.conn(); s = assistant.provider_status(c)
-    return {**s, "ready": assistant.ready(c), "label": assistant.LABEL, "statusLine": assistant.STATUS, "readOnly": True,
-            "privacy": "Your question and SETOCX's data are sent to the AI provider you pick (NVIDIA or Google). On Google's free tier, prompts may be used to improve Google's products. "
+    return {**s, "ready": assistant.ready(c), "label": assistant.LABEL, "statusLine": assistant.STATUS, "readOnly": True, "help": commands.HELP,
+            "privacy": "Commands, prices, alerts and the Vault list are handled on this PC. Other questions are sent with SETOCX's data, including the assets and alerts in your Vault but not your notes, to the AI provider you pick (NVIDIA or Google). On Google's free tier, prompts may be used to improve Google's products. "
                        "Voice: the browser turns speech into text (Edge uses Microsoft's online speech service, Chrome uses Google's), and reads answers aloud on this PC."}
 
 @router.post("/api/assistant/provider")
@@ -55,6 +56,9 @@ def test_gemini(b: TestBody, request: Request):
 @router.post("/api/assistant/chat")
 def chat(b: ChatBody, request: Request):
     routes.guard(request)
+    try: cmd = commands.parse(b.message[:assistant.MAX_Q])
+    except Exception: cmd = None                                             # a command problem never blocks a normal answer
+    if cmd: return {"asOf": assistant.now_iso(), "label": assistant.LABEL, "unverified": [], "source": "setocx-command", **cmd}
     try:
         return assistant.ask(b.message, [t.model_dump() for t in b.history], b.provider)
     except assistant.AssistantError as e:

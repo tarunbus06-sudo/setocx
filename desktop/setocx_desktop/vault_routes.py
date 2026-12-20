@@ -3,7 +3,7 @@ import functools
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from . import routes, vault
+from . import metals, routes, vault
 
 router = APIRouter(prefix="/api/vault", dependencies=[Depends(routes.guard)])
 Name = Annotated[str, Field(min_length=1, max_length=vault.NAME_MAX)]
@@ -43,6 +43,10 @@ class GroupPatch(BaseModel):
 @router.get("")
 @friendly
 def get_vault(): return vault.overview()
+
+@router.get("/metals")
+@friendly
+def get_metals(): return metals.overview()
 
 @router.get("/prices/{symbol}")
 @friendly
