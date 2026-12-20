@@ -34,7 +34,10 @@ def size(p):
         return 0
 
 def _alive(pid):
-    if os.name != "nt": return False
+    if os.name != "nt":
+        try: os.kill(int(pid), 0); return int(pid) > 0
+        except PermissionError: return True
+        except (OSError, ValueError, TypeError): return False
     k = ctypes.windll.kernel32; h = k.OpenProcess(0x1000, False, int(pid))
     if not h: return False
     code = ctypes.c_ulong(0); k.GetExitCodeProcess(h, ctypes.byref(code)); k.CloseHandle(h)

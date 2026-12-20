@@ -29,7 +29,7 @@ def env(tmp_path, monkeypatch):
 def test_keys_stored_in_keyring_only(env, monkeypatch):
     c, kr, tmp = env
     r = c.post("/api/keys", json={"provider": "alpaca", "key": "PKTESTKEY123", "secret": "SECRETVALUE999"}); assert r.status_code == 200
-    assert r.json()["keys"] == {"alpaca": True, "finnhub": False, "nvidia": False}
+    assert r.json()["keys"] == {"alpaca": True, "finnhub": False, "nvidia": False, "gemini": False}
     assert "PKTESTKEY123" not in r.text and "SECRETVALUE999" not in r.text
     assert kr.d[("SETOCX", "alpaca.key")] == "PKTESTKEY123"
     from tradebot import config

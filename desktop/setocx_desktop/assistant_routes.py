@@ -1,0 +1,61 @@
+"""Routes for Ask SETOCX. Read-only toward trading data: /chat reads and answers; the only writes are the assistant's own provider choice
+(from Settings) and nothing else. No order, rule, decision or paper-test endpoints exist here."""
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+from . import assistant, gemini, keystore, routes, store
+
+router = APIRouter()
+
+class ChatTurn(BaseModel):
+    role: str
+    content: str = Field(max_length=1500)
+
+class ChatBody(BaseModel):
+    message: str = Field(max_length=assistant.MAX_Q * 2)
+    history: list[ChatTurn] = []
+    provider: str | None = None
+
+class ProviderBody(BaseModel):
+    provider: str | None = None
+    geminiModel: str | None = None
+
+class TestBody(BaseModel):
+    key: str | None = None
+
+@router.get("/api/assistant/status")
+def status():
+    c = store.conn(); s = assistant.provider_status(c)
+    return {**s, "ready": assistant.ready(c), "label": assistant.LABEL, "statusLine": assistant.STATUS, "readOnly": True,
+            "privacy": "Your question and SETOCX's data are sent to the AI provider you pick (NVIDIA or Google). On Google's free tier, prompts may be used to improve Google's products. "
+                       "Voice: the browser turns speech into text (Edge uses Microsoft's online speech service, Chrome uses Google's), and reads answers aloud on this PC."}
+
+@router.post("/api/assistant/provider")
+def set_provider(b: ProviderBody, request: Request):
+    routes.guard(request)
+    c = store.conn()
+    if b.provider is not None:
+        if b.provider not in assistant.PROVIDERS: raise HTTPException(400, "unknown provider")
+        store.set_setting(c, "assistant_provider", b.provider)
+    if b.geminiModel is not None:
+        m = b.geminiModel.strip()[:80]
+        if m and not all(ch.isalnum() or ch in "-._" for ch in m): raise HTTPException(400, "bad model name")
+        store.set_setting(c, "gemini_model", m)
+    return assistant.provider_status(c)
+
+@router.post("/api/assistant/test-gemini")
+def test_gemini(b: TestBody, request: Request):
+    routes.guard(request)
+    try:
+        key = (b.key or "").strip() or keystore.get("gemini", "key")
+    except keystore.KeystoreError as e:
+        return {"ok": False, "message": str(e)}
+    if not key: return {"ok": False, "message": "Enter the key first."}
+    return gemini.test(key)
+
+@router.post("/api/assistant/chat")
+def chat(b: ChatBody, request: Request):
+    routes.guard(request)
+    try:
+        return assistant.ask(b.message, [t.model_dump() for t in b.history], b.provider)
+    except assistant.AssistantError as e:
+        raise HTTPException(400, e.friendly)

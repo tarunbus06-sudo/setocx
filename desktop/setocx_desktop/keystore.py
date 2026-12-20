@@ -5,7 +5,7 @@ import keyring
 from keyring.errors import KeyringError
 
 SERVICE = "SETOCX"
-FIELDS = {"alpaca": ("key", "secret"), "finnhub": ("key",), "nvidia": ("key",)}
+FIELDS = {"alpaca": ("key", "secret"), "finnhub": ("key",), "nvidia": ("key",), "gemini": ("key",)}
 
 class KeystoreError(Exception):
     pass

@@ -44,6 +44,10 @@ def build_app():
             from . import review
             return review.apply_to_feed(api.feed())
         app.include_router(routes.router)
+        from . import assistant_routes
+        app.include_router(assistant_routes.router)
+        from . import council_routes
+        app.include_router(council_routes.router)
         web = paths.web_dir()
 
         @app.get("/", response_class=HTMLResponse)

@@ -6,6 +6,8 @@ from . import analysis, deep, store
 
 DEFAULTS = {"opus_auto": True, "opus_every_hours": 4, "opus_daily_max": 20}
 RETRY_AFTER_FAIL_S = 3600
+QUEUE_FILTER = None          # set by council.py: may only REMOVE ideas from Opus's new-idea queue
+STATUS_HOOK = None           # set by council.py: label for ideas the council skipped (Opus not asked)
 
 def settings(c):
     return {k: store.get_setting(c, k, v) for k, v in DEFAULTS.items()}
@@ -62,6 +64,7 @@ def tick(now=None, force=False):
     rows = analysis.eligible(c, now)
     new = [r["id"] for r in rows if not c.execute("SELECT 1 FROM ai_analysis WHERE idea_id=? AND model LIKE 'claude:%'", (r["id"],)).fetchone()]
     stale = stale_ids(c, rows, now)
+    if QUEUE_FILTER: new = QUEUE_FILTER(c, new)
     if not (new or stale): return "nothing"
     if not force and now < retry_at(c): return "waiting"
     if not force and now - store.get_setting(c, "opus_last_run", 0) < MIN_GAP_S: return "waiting"
@@ -79,6 +82,8 @@ def status_of(c, idea_id, claude_ok):
     """Overlay for one idea: confirmed / downgraded / rejected / awaiting / failed / unavailable."""
     a = analysis.latest(c, idea_id, "claude")
     if not a:
+        h = STATUS_HOOK(c, idea_id) if STATUS_HOOK else None
+        if h: return h
         if not claude_ok: return {"status": "unavailable", "label": "No Opus review"}
         if last_error(c):
             hhmm = time.strftime("%H:%M", time.localtime(retry_at(c))) if retry_at(c) else "soon"

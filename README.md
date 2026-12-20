@@ -61,3 +61,9 @@ Copyright (c) 2026 the repository owner. All rights reserved. You may download a
 - `desktop/`: the local app on http://127.0.0.1:8765. See [its README](desktop/README.md).
 - `setocx/`: the dashboard pages. `tools/`: scripts for long studies.
 - Tests: run `python -m pytest -q` in `tradebot`, and `python -m pytest -q tests` in `desktop` with `PYTHONPATH=.;../tradebot`.
+
+## Ask SETOCX and the AI council (optional)
+
+- **Ask SETOCX** (button at the bottom right) answers questions from SETOCX's own data, by typing or voice. It is read-only and never says buy or sell. It uses NVIDIA, or Google Gemini if you add a Google AI Studio key in Settings.
+- **AI council**: with both an NVIDIA and a Google key, the two AIs each judge a new idea, then see each other's reasoning once. If both are against it, Claude Opus is not asked, except for a random 1 in 5 as a check. The council can only take ideas off the Opus list. Every idea is still paper-tracked.
+- **Privacy**: your questions, idea data and headlines go to the AI you choose. Google's free tier may use them to improve its products. In Edge, voice goes to Microsoft's online speech service.

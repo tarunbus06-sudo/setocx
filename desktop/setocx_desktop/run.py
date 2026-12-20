@@ -42,9 +42,10 @@ def refresh_loop():
             conn = db.connect(); ingest.run_ingest(conn)
             learn.run_cycle(conn, weekly=False)              # settle, then champion, spike and shadow ideas
             learn.weekly_job_background(config.DB_PATH)      # Sunday learning job and catch-up, in its own thread
-            from . import nim, review, store
-            try: nim.summarise_news(store.conn())            # basic helper: news notes (optional)
+            from . import council, nim, review, store
+            try: council.news_notes(store.conn())            # news notes: Gemini if its key is set, else NVIDIA (optional)
             except Exception as e: db.err(conn, 'nvidia', keystore.redact(str(e))[:150]); conn.commit()
+            council.safe_tick()                              # AI council: may only remove ideas from Opus's queue (optional)
             review.tick()                                    # Opus review of gated ideas (optional, rate-limited)
             from . import versus; versus.tick()              # NVIDIA's own verdict on the same ideas, recorded only (optional, own thread)
         except Exception as e:

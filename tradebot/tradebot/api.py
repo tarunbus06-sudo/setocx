@@ -106,7 +106,7 @@ def markets(conn):
         prev = conn.execute("SELECT close FROM candles WHERE symbol=? AND timeframe=? AND ts<? ORDER BY ts DESC LIMIT 1", (sym, config.TIMEFRAME, day * 86400)).fetchone()
         out.append({"symbol": sym, "label": label, "assetClass": config.asset_class(sym), "last": last["close"],
                     "changePct": round((last["close"] / prev["close"] - 1) * 100, 2) if prev and prev["close"] else None,
-                    "sparkline": [{"t": iso(r["ts"]), "c": r["close"]} for r in rows], "asOf": iso(last["ts"] + config.BAR_SECONDS),
+                    "sparkline": [{"t": iso(r["ts"]), "c": r["close"]} for r in rows], "asOf": iso(min(last["ts"] + config.BAR_SECONDS, int(time.time()))),
                     "isDemo": last["source"] == "synthetic"})
     return out
 

@@ -1,0 +1,25 @@
+/* Ask SETOCX panel. Uses the SETOCX design tokens only. */
+.ax-fab{position:fixed;right:24px;bottom:24px;z-index:40;height:48px;padding:0 20px;border-radius:99px;border:1px solid var(--text);background:var(--text);color:var(--bg);font:inherit;font-weight:600;cursor:pointer;box-shadow:var(--shadow-hover);display:inline-flex;align-items:center;gap:8px}
+.ax-fab:hover{opacity:.9}
+.ax-panel{position:fixed;right:24px;bottom:84px;z-index:41;width:min(420px,calc(100vw - 32px));height:min(620px,calc(100vh - 120px));background:var(--bg);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--shadow-hover);display:none;flex-direction:column;overflow:hidden}
+.ax-panel.open{display:flex}
+.ax-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--border)}
+.ax-head b{font-size:15px}.ax-head small{display:block;color:var(--text-2);font-size:12px;margin-top:2px}
+.ax-x{border:0;background:none;color:var(--text-2);cursor:pointer;font-size:20px;line-height:1;padding:4px 8px}
+.ax-log{flex:1;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.ax-m{max-width:92%;padding:10px 14px;border-radius:16px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.ax-m.u{align-self:flex-end;background:var(--accent-bg)}
+.ax-m.a{align-self:flex-start;background:var(--surface)}
+.ax-m.a .ax-src{display:block;margin-top:6px;font-size:11px;color:var(--text-2)}
+.ax-m.warn{background:var(--warn-bg);color:var(--warn)}
+.ax-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ax-chip{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:99px;padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
+.ax-chip:hover{background:var(--surface)}
+.ax-foot{border-top:1px solid var(--border);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.ax-row{display:flex;gap:8px;align-items:center}
+.ax-row input{flex:1;height:40px;border:1px solid var(--border);border-radius:10px;padding:0 12px;font:inherit;background:var(--bg);color:var(--text);min-width:0}
+.ax-mic{width:40px;height:40px;border-radius:50%;border:1px solid var(--border);background:var(--bg);color:var(--text);cursor:pointer;font-size:16px;flex:none}
+.ax-mic.on{background:var(--neg);color:#fff;border-color:var(--neg)}
+.ax-opts{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-2)}
+.ax-opts label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.ax-note{font-size:11px;color:var(--text-2);margin:0}
