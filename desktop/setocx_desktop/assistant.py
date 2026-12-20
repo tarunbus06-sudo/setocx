@@ -149,24 +149,14 @@ def _num(x):
 def _paper_line(data):
     p = data.get("paper_test")
     if not p or p.get("paperTrades") is None: return "Paper test record: not available."
-    return f"Paper test so far: {p['paperTrades']} of {p.get('target')} trades, {p.get('weeksElapsed')} weeks in. Too early to conclude anything."
+    return f"Paper test so far: {p['paperTrades']} of {p.get('target')} trades, {p.get('weeksElapsed')} weeks in. Too early to judge."
 
 def idea_facts(i, data):
-    o = i["opus"]; lines = []
-    lines.append(f"{i['ticker']}: the engine's idea is {i['direction']} (strength {i['strength_0_100']}/100, {i.get('validation') or 'unvalidated'}). This is a hypothesis, not a signal to act on.")
-    lines.append(f"Entry {_num(i['entry'])}, stop {_num(i['stop'])}, target {_num(i['target'])}, risk/reward {_num(i['risk_reward'])}, horizon {i.get('horizon')}. "
-                 + (f"Latest price {_num(i['latest_price'])}" if i.get("latest_price") is not None else "Latest price not available")
-                 + f" (data as of {i.get('data_as_of') or 'unknown'}).")
-    if i["reasons"]: lines.append("Why the engine flagged it: " + "; ".join(i["reasons"][:3]))
-    if i["evidence_against"]: lines.append("Against it: " + "; ".join(i["evidence_against"][:2]))
-    if o.get("status") in ("confirmed", "downgraded", "rejected"):
-        lines.append(f"Claude Opus verdict: {o['label']}. {o.get('reason') or ''}".strip())
-    elif o.get("status") == "watch":
-        lines.append("Claude Opus: this idea is on the watchlist, so it has not been confirmed.")
-    else:
-        lines.append(f"Claude Opus verdict: none yet ({o.get('label') or 'not reviewed'}).")
-    if i.get("signal") == "watch": lines.append("It is on the watchlist, not the top list.")
-    return lines
+    """Short: the idea, its levels, the Opus verdict. The full evidence is on the Research screen."""
+    o = i["opus"]; st = o.get("status")
+    verdict = f"{o['label']}" + (f": {o['reason']}" if o.get("reason") else ".") if st in ("confirmed", "downgraded", "rejected") else "Opus has not confirmed it." if st == "watch" else f"Opus verdict: none yet ({o.get('label') or 'not reviewed'})."
+    return [f"{i['ticker']}: the engine's {'watchlist ' if i.get('signal') == 'watch' else ''}idea is {i['direction']}, unproven. {verdict}",
+            f"Entry {_num(i['entry'])}, stop {_num(i['stop'])}, target {_num(i['target'])}" + (f", price now {_num(i['latest_price'])}." if i.get("latest_price") is not None else ".")]
 
 def trade_answer(q, data):
     syms = mentioned_symbols(q, data)
@@ -179,13 +169,14 @@ def trade_answer(q, data):
                 m = px.get(s)
                 parts.append(f"SETOCX has no current idea for {s}." + (f" Latest price {_num(m['last'])} (as of {m['as_of']})." if m else " I have no price for it."))
             return "\n".join(parts + [STATUS])
-        lines = []
-        for i in found[:2]: lines += idea_facts(i, data) + [""]
-        lines += [STATUS, _paper_line(data), "I can't tell you to buy or sell. The facts above are what SETOCX knows."]
+        lines = ["I can't tell you to buy or sell."]
+        counted = [i for i in found if not str(i["opus"].get("label")).startswith("Not counted")] or found      # an idea from frozen prices is named only if there is no other
+        for i in counted[:1]: lines += idea_facts(i, data)
+        lines += [STATUS + f" {_paper_line(data)}"]
         return "\n".join(lines)
     if data["ideas"]:
         names = ", ".join(f"{i['ticker']} ({i['direction']})" for i in data["ideas"][:5])
-        return f"Which one do you mean? Current top ideas: {names}. Ask about one by name and I will give you its facts and the Opus verdict.\n{STATUS}"
+        return f"Which one do you mean? Current top ideas: {names}. Ask about one by name.\n{STATUS}"
     return "SETOCX has no top ideas right now, so there is nothing to assess. " + STATUS
 
 def summary_answer(data):
@@ -208,7 +199,9 @@ Rules:
 - about_setocx explains the app's screens and features. Use it for questions about what something is or does.
 - You cannot change anything yourself. If asked to open, add, remove or set something, say you did not understand the command and suggest "help".
 - Never tell the user to buy, sell, short, enter or place an order, and never say a trade is good or safe. For "should I take this", state the idea's facts, the Opus verdict, and that there is no proven edge yet, paper only, not financial advice.
-- Plain English, short sentences, at most 120 words unless asked for more. No markdown tables."""
+- Never give a chance, probability or forecast of a price going up or down. Say: ask me "will Bitcoin go up or down?" to see its past record.
+- Be short and sharp. Put the answer first: the key number, name, or yes/no. One or two short sentences, at most 40 words. No introduction, no repeating the question, no closing remarks. Do not add "not financial advice": the page shows it.
+- Give more only if the user asks to explain, for details or for a list, and then at most 120 words. Plain English. No markdown."""
 
 def _history(history):
     out = []

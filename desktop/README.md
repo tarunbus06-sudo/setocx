@@ -6,6 +6,7 @@ Run `setup.bat` in the main folder once. After that, use the SETOCX shortcut on 
 - Data (SQLite, reports) lives in `%APPDATA%\SETOCX`, outside this folder.
 - Vault (`vault.py`, `vault_routes.py`, `setocx/vault.js`): saved assets, notes, groups, alerts and prices outside the engine's list live in their own `vault.db`. The engine database is opened read-only, so the Vault can never add a symbol to the research rules.
 - Voice commands (`commands.py`): fixed patterns turn a sentence into one action from a short list (open, theme, or a Vault change to confirm). The module only reads. The page makes confirmed changes through the Vault's own routes.
+- Up/down bar (`odds.py`): a plain count of past days, from `backtest_v2.db` if present plus the live candles. Simple conditions were tested out of sample and did not beat the count, so none is used. The engine never uses it.
 - Metals (`metals.py`, `setocx/metals.js`): US funds and shares that follow a metal, kept in `vault.db`, never in the engine. Spot prices come from gold-api.com about every 10 minutes and are for information only: charts and alerts use the fund price.
 - Paper only: no broker, no order code. API binds to 127.0.0.1, rejects other Hosts/Origins.
 - Tests: `PYTHONPATH=.;../tradebot python -m pytest tests`.

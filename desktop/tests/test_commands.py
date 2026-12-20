@@ -75,7 +75,7 @@ def test_reading(app):
     vault.add_alert("AAPL", "above", 300)
     for q in ("read my alerts", "what alerts", "show my alerts", "do I have any alerts?"):
         r = commands.parse(q)
-        if q != "what alerts": assert r and "1 alert switched on" in r["answer"], q
+        if q != "what alerts": assert r and "1 alert on" in r["answer"], q
     assert "1 asset" in commands.parse("what's in my Vault?")["answer"] and "0 open positions" in commands.parse("how is my simulator doing")["answer"]
     assert "no recent headlines" in commands.parse("any news on Tesla?")["answer"] and commands.parse("What can I do here?")["answer"] == commands.HELP
 
@@ -128,3 +128,57 @@ def test_metals_prices_spot_and_engine_stay_apart(v, monkeypatch):
 
 def test_a_yes_with_nothing_waiting_does_nothing(app):
     for q in ("yes", "No.", "cancel"): assert commands.parse(q) == {"answer": "Nothing is waiting for a yes or no.", "action": None}
+
+# ---------- up or down: a measured count, never a forecast ----------
+def days(sym, n, up_every=2, vaulted=False, p0=100.0):
+    """n finished days, one bar each at 15:00 UTC; every up_every-th day falls, the others rise."""
+    t = int(time.time()) // 86400 * 86400 - 9 * H; p = p0; rows = []
+    for i in range(n, 0, -1):
+        p *= 0.99 if i % up_every == 0 else 1.01; rows.append((sym, "1h", t - i * 86400, p, p, p, p, 5.0, "coinbase"))
+    c = None
+    if vaulted:
+        with vault.db(True) as c: c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)", rows)
+    else: c = eng(); c.execute("DELETE FROM candles WHERE symbol=?", (sym,)); c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?)", rows); c.commit()
+
+ODDS_Q = ["Is the price of Bitcoin going up or down?", "will bitcoin go up", "is BTC going to fall tomorrow?", "Bitcoin up or down?", "do you think bitcoin will rise?", "what's the chance bitcoin goes up", "where is bitcoin heading", "what will bitcoin do tomorrow", "bitcoin forecast", "is bitcoin gonna crash"]
+
+@pytest.mark.parametrize("q", ODDS_Q)
+def test_up_or_down_gives_the_measured_bar(app, q):
+    days("BTC-USD", 401, 4); r = commands.parse(q); o = r["odds"]
+    assert (o["up"], o["down"], o["days"]) == (75, 25, 400) and o["low"] < 75 < o["high"] and r["answer"].startswith("75% up, 25% down") and r["action"] is None
+    assert "Not a forecast" in r["note"] and "no reliable edge" in r["note"] and len(r["answer"].split()) < 45
+
+def test_a_coin_flip_is_called_a_coin_flip(app):
+    days("BTC-USD", 401, 2); r = commands.parse("will bitcoin go up or down"); assert r["odds"]["up"] == 50 and r["odds"]["lean"] is None and "coin flip" in r["answer"]
+
+def test_too_little_history_shows_no_bar(app):
+    r = commands.parse("will Tesla go up?"); assert "odds" not in r and "can't give fair odds" in r["answer"]
+
+def test_it_means_the_last_asset_and_market_means_spy(app):
+    days("BTC-USD", 401, 2); days("SPY", 401, 2)
+    assert commands.parse("is the price going up or down?", "BTC-USD")["symbol"] == "BTC-USD" and commands.parse("is it going up?", "BTC-USD")["odds"]["ticker"] == "BTC"
+    assert "Which one?" in commands.parse("is the price going up or down?")["answer"] and commands.parse("will the market go down?")["symbol"] == "SPY"
+    assert "$" in commands.parse("what's it at?", "BTC-USD")["answer"]
+
+@pytest.mark.parametrize("q", ["Should I buy Bitcoin, will it go up?", "why is Bitcoin going down?", "did Bitcoin go up yesterday?", "will interest rates rise?", "are my ideas going up or down"])
+def test_other_questions_get_no_bar(app, q):
+    days("BTC-USD", 401, 2); assert "odds" not in (commands.parse(q, "BTC-USD") or {})
+
+def test_splits_gaps_and_today_do_not_count():
+    from setocx_desktop import odds
+    import datetime as dt
+    real = odds.daily; d0 = dt.date(2026, 1, 1)
+    try:
+        odds.daily = lambda s, n: [(d0 + dt.timedelta(i), 100.0 + i if i < 150 else 25.0 + i / 100) for i in range(300)]
+        o = odds.measure("NVDA", 0); assert o["days"] == 298 and o["up"] == 100        # the split day is left out
+    finally: odds.daily = real
+
+def test_odds_module_only_reads():
+    from setocx_desktop import odds
+    src = open(odds.__file__, encoding="utf-8").read(); assert not re.search(r"\b(INSERT|UPDATE|DELETE|DROP|REPLACE)\b\s", src) and "mode=ro" in src
+    import pathlib, tradebot
+    assert not [p for p in pathlib.Path(tradebot.__file__).parent.glob("*.py") if "odds" in p.read_text(encoding="utf-8") and "setocx_desktop" in p.read_text(encoding="utf-8")]
+
+def test_answers_start_with_the_number(app):
+    assert commands.parse("what's Bitcoin at?")["answer"].startswith("$64,000.00 for Bitcoin") and "Price from" in commands.parse("what's Bitcoin at?")["note"]
+    assert act("change your voice") == {"type": "go", "route": "settings"}
