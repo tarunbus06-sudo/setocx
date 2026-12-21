@@ -178,3 +178,16 @@ with the newest prices. A confirmed cell is withdrawn when its latest 30 trades 
 Only the last one was confirmed: -0.115R over 275 trades in training (p 0.044), -0.200R over 215 locked trades (p 0.0015, limit 0.01). Without the cells picked as avoid, the 2,691 locked trades left made +0.010R on average, 0.026R more than all locked trades (p 0.02): about break-even, not an edge.
 
 **Clarified after a code review, before installation; the result above did not change.** The verdict on the locked period is stored and never judged again. Later replays only add the trades after 2026-12-18, and a withdrawal is final. The verdict is stored only once training and locked period have at least 1,000 trades each.
+
+## Amendment 9: more assets, and Explorer (2026-12-21, before any paper trade of the bot or of Explorer had finished)
+
+**More assets.** 20 stocks (AVGO, ORCL, CRM, ADBE, INTC, MU, QCOM, PLTR, UBER, DIS, BA, JPM, GS, LLY, UNH, PFE, KO, NKE, CVX, HOOD) and 6 coins (XRP, DOGE, ADA, LTC, AVAX, SUI) join the first 13. They were chosen by trading volume, clean
+hourly prices and, for stocks, recent headlines. Every rule stays the same: checks, scores, stops, targets, costs, at most the 5 best ideas per round, and the test of 200 trades. Coin news comes only from two public feeds, so the news check will rarely let these coins through.
+
+**No hindsight.** Some of these assets are big today because they already rose. So no decision on them before 2026-12-21 18:00 UTC is used by the weekly training or a backtest. The forecast models, the automatic forecasts and the time machine keep the first 13.
+
+**Explorer (explorer-v1).** A free practice stream with its own £10,000 account: 0.1% at risk and at most 2% of the account per trade. It takes every asset with a clear price direction, whatever the news, the signal strength or the costs. Stop, target, time limit,
+simulator, costs and data checks are those of the bot. One open trade per asset and direction. It never counts for the bot's account, the 200 trades, the ready check, the switch-off, the rules from trades or the weekly training.
+
+**What it tests.** Three checks: news agrees (score 0.05 or more the same way), strong signal (20 or more), low costs (at most 0.15R). Finished trades that passed a check are compared with those that failed it, after 100, 200, 400 and 800 trades with at least 30
+trades on 20 different days on each side. A check *helps* or *hurts* if the difference in average R has p below 0.05 / (3 checks x 2 directions x 4 looks) = 0.0021, resampling whole days. The first verdict is final. It is information: changing the bot needs a new amendment and its own test.

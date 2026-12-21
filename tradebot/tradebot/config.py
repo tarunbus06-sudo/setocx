@@ -18,8 +18,13 @@ def _list(name, default):
     return [s.strip().upper() for s in os.getenv(name, default).split(",") if s.strip()]
 
 DB_PATH = os.getenv("TRADEBOT_DB", "tradebot.db")
-STOCKS = _list("TRADEBOT_STOCKS", "SPY,QQQ,AAPL,MSFT,NVDA,TSLA,AMZN,GOOGL,META,AMD")
-CRYPTO = _list("TRADEBOT_CRYPTO", "BTC-USD,ETH-USD,SOL-USD")
+STOCKS = _list("TRADEBOT_STOCKS", "SPY,QQQ,AAPL,MSFT,NVDA,TSLA,AMZN,GOOGL,META,AMD,AVGO,ORCL,CRM,ADBE,INTC,MU,QCOM,PLTR,UBER,DIS,BA,JPM,GS,LLY,UNH,PFE,KO,NKE,CVX,HOOD")
+CRYPTO = _list("TRADEBOT_CRYPTO", "BTC-USD,ETH-USD,SOL-USD,XRP-USD,DOGE-USD,ADA-USD,LTC-USD,AVAX-USD,SUI-USD")
+# Amendment 9: added on 2026-12-21, chosen by today's size, trading volume and news. Many are big because they already rose, so nothing before ADDED_AT may train or test a model.
+ADDED = set("AVGO ORCL CRM ADBE INTC MU QCOM PLTR UBER DIS BA JPM GS LLY UNH PFE KO NKE CVX HOOD XRP-USD DOGE-USD ADA-USD LTC-USD AVAX-USD SUI-USD".split())
+ADDED_AT = 1797876000            # 2026-12-21 18:00 UTC
+def base(symbols=None): return [s for s in (STOCKS + CRYPTO if symbols is None else symbols) if s not in ADDED]
+def trainable(symbol, t): return symbol not in ADDED or t >= ADDED_AT
 POLL_SECONDS = int(os.getenv("TRADEBOT_POLL_SECONDS", "120"))
 ALPACA_KEY_ID = os.getenv("ALPACA_KEY_ID", "")
 ALPACA_SECRET_KEY = os.getenv("ALPACA_SECRET_KEY", "")
@@ -41,6 +46,8 @@ CRYPTO_KEYWORDS = {
     "BTC-USD": ["bitcoin", "btc"],
     "ETH-USD": ["ethereum", "ether", "eth"],
     "SOL-USD": ["solana", "sol"],
+    "XRP-USD": ["xrp", "ripple"], "DOGE-USD": ["dogecoin", "doge"], "ADA-USD": ["cardano", "ada"],
+    "LTC-USD": ["litecoin", "ltc"], "AVAX-USD": ["avalanche", "avax"], "SUI-USD": ["sui"],
 }
 
 def asset_class(symbol):
@@ -79,12 +86,16 @@ VALIDATION = "unvalidated"   # becomes "backtested"/"paper_tracked" only after a
 APP_VERSION = "0.3.0"
 SIM_START_BALANCE = float(os.getenv("TRADEBOT_SIM_START", "10000"))
 NAMES = {"SPY": "S&P 500 ETF", "QQQ": "Nasdaq-100 ETF", "BTC-USD": "Bitcoin", "ETH-USD": "Ethereum", "SOL-USD": "Solana",
-         "AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA", "TSLA": "Tesla", "AMZN": "Amazon", "GOOGL": "Alphabet", "META": "Meta Platforms", "AMD": "Advanced Micro Devices"}
+         "AAPL": "Apple", "MSFT": "Microsoft", "NVDA": "NVIDIA", "TSLA": "Tesla", "AMZN": "Amazon", "GOOGL": "Alphabet", "META": "Meta Platforms", "AMD": "Advanced Micro Devices",
+         "AVGO": "Broadcom", "ORCL": "Oracle", "CRM": "Salesforce", "ADBE": "Adobe", "INTC": "Intel", "MU": "Micron", "QCOM": "Qualcomm", "PLTR": "Palantir", "UBER": "Uber", "DIS": "Disney", "BA": "Boeing",
+         "JPM": "JPMorgan Chase", "GS": "Goldman Sachs", "LLY": "Eli Lilly", "UNH": "UnitedHealth", "PFE": "Pfizer", "KO": "Coca-Cola", "NKE": "Nike", "CVX": "Chevron", "HOOD": "Robinhood",
+         "XRP-USD": "XRP", "DOGE-USD": "Dogecoin", "ADA-USD": "Cardano", "LTC-USD": "Litecoin", "AVAX-USD": "Avalanche", "SUI-USD": "Sui"}
 
-_CRYPTO_BASES = {"BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "LINK", "LTC", "DOT", "MATIC"}
+_CRYPTO_BASES = {"BTC", "ETH", "SOL", "BNB", "XRP", "ADA", "DOGE", "AVAX", "LINK", "LTC", "DOT", "MATIC", "SUI"}
 
 # Alpaca tags the same instrument under several names. We query every alias and store the canonical symbol.
-NEWS_ALIASES = {"GOOGL": ["GOOGL", "GOOG"], "BTC-USD": ["BTCUSD", "BTC"], "ETH-USD": ["ETHUSD", "ETH"], "SOL-USD": ["SOLUSD", "SOL"]}
+NEWS_ALIASES = {"GOOGL": ["GOOGL", "GOOG"], "BTC-USD": ["BTCUSD", "BTC"], "ETH-USD": ["ETHUSD", "ETH"], "SOL-USD": ["SOLUSD", "SOL"],
+                **{c: [c.replace("-", "")] for c in ("XRP-USD", "DOGE-USD", "ADA-USD", "LTC-USD", "AVAX-USD", "SUI-USD")}}      # never the bare name: LTC is also a stock
 CANONICAL = {"GOOG": "GOOGL", "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD"}
 BENCHMARKS = {"SPY", "QQQ"}            # benchmarks only: they never get ideas
 
@@ -131,6 +142,7 @@ def banner():
 
 # ---- champion / challenger learning loop (pre-registration: trade-bot/CHAMPION_CHALLENGER.md) ----
 STRAT_CHAMPION, STRAT_CHALLENGER, STRAT_SPIKE, STRAT_ALL = "champion", "challenger", "spike", "all_candidates"
+STRAT_EXPLORER, EXPLORER_VERSION = "explorer", "explorer-v1"      # Amendment 9: free practice with its own virtual account; never part of the bot's record
 STRAT_ML, STRAT_ML_ALL = "challenger_ml", "ml_candidates"       # ML meta-label challenger: kept trades / every price-only candidate (measurement)
 CHAMPION_V13 = {"news_w": 0.35, "min_score": 20.0, "stop_mult": 1.0}      # frozen rules-v1.3 = the starting champion
 CHAMPION_BASE_VERSION = "rules-v1.3"

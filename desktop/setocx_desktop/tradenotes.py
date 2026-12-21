@@ -4,7 +4,7 @@ Home.md, Trades/ (one note per trade), Rules/ (one per rule), Journal/ (one per 
 databases stay the truth. A note is rewritten only when its facts change, and everything under "## My notes" is the person's and is always kept. Nothing is ever deleted here."""
 import os, re, threading, time
 from datetime import datetime
-from . import bookdb, forecast, memory, paperbook, paths, timemachine, vault
+from . import bookdb, explorer, forecast, memory, paperbook, paths, timemachine, vault
 from .paperbook import UK
 
 MINE = "## My notes"
@@ -109,12 +109,31 @@ def _sync(d, now):
         n += write("Journal", x, "\n".join([front(type="journal", date=x, tags="[journal]"), f"# {x}", "", TOP, nav, "", "## What happened"] + ([f"- {s}" for s in ev] or ["Nothing yet."]) + (["", f"## Forecasts scored: {right} of {len(fc)} right", link("Forecasts", "Forecast scoreboard")] + [f"- {s}" for s in fc] if fc else [])))
     n += write("", "Forecasts", forecast_note(fb)); tr = timemachine.result()
     if tr: n += write("", "Time machine", training_note(tr)) + sum(write("Old events", safe(x["name"]), event_note(x)) for x in tr["events"])
-    h = [front(type="home", tags="[home]"), "# SETOCX trade memory", "", TOP, "Open the graph view to see how trades, rules and days connect.", "", f"{link('Forecasts', 'Forecast scoreboard')} · " + (f"{link('Time machine')} · " if tr else "") + f"{link(order[-1], 'Latest day')}", "", "## Rules"]
+    x = d["explorer"]; by = {}
+    for t in sorted(x["account"]["open"] + x["account"]["closed"], key=lambda t: -t["filled_at"]): by.setdefault(month(t["filled_at"]), []).append(t)
+    n += write("Explorer", "Explorer", explorer_note(x, list(by))) + sum(write("Explorer", "Explorer " + m, explorer_month(m, l)) for m, l in by.items())
+    h = [front(type="home", tags="[home]"), "# SETOCX trade memory", "", TOP, "Open the graph view to see how trades, rules and days connect.", "", f"{link('Forecasts', 'Forecast scoreboard')} · {link('Explorer')} · " + (f"{link('Time machine')} · " if tr else "") + f"{link(order[-1], 'Latest day')}", "", "## Rules"]
     h[-1:] = ["## Ready for real money?"] + [f"- {'My choices' if r['who'] == 'you' else 'The bot'}: {r['text']}" for r in d["ready"]] + ["", "## Kinds of ideas"] + [f"- {x['name']}: **{'off' if x['off'] else 'on'}**. {x['text']}" for x in d["signals"]] + ["", "## Rules"]
     for s in ("active", "candidate", "retired"):
         rs = [r for r in rules if r["status"] == s]; h += [f"**{s.capitalize()}** ({len(rs)})"] + [f"- {link(rule_name(r))}: {r['because']}" for r in rs] + [""]
     h += ["## Latest trades"] + ([f"- {link(names[t['id']])}" + (f": {t['ret']:+.2f}%" if t["ret"] is not None and t["status"] != "open" else ": open") for t in trades[::-1][:30]] or ["No trades yet. The first note appears when a trade starts."]) + ["", "## Days"] + [f"- {link(x)}" for x in order[::-1][:30]]
     n += write("", "Home", "\n".join(h)); _state["notes"] = len(trades) + len(rules) + len(order) + 2; return n
+
+def month(ts): return datetime.fromtimestamp(ts, UK).strftime("%Y-%m")
+
+def explorer_note(b, months):
+    rr = lambda x: "n/a" if x is None else f"{x:+.2f}R"
+    L = [front(type="explorer", tags="[explorer]"), "# Explorer", "", TOP, "Free practice with its own £10,000 of virtual money. It trades far more often than the bot, with small amounts, also when a check fails. It never counts for the bot's record or the real-money check.", "",
+         f"- Value £{b['equity']:,.2f} ({gbp(b['profit'])})", f"- {b['open']} trades running, {b['closed']} finished" + (f", {b['winRate'] * 100:.0f}% won" if b["winRate"] is not None else ""), "", "## Which checks really help?", "", "| Check | Passed | Failed | So far |", "|---|---|---|---|"]
+    L += [f"| {x['name']} | {rr(x['with']['avgR'])} ({x['with']['trades']}) | {rr(x['without']['avgR'])} ({x['without']['trades']}) | {x['text']} |" for x in b["checks"]]
+    return "\n".join(L + ["", "Average result per finished trade, with the number of trades. R = profit or loss compared with the amount at risk.", "", "## Trades and lessons"] + ([f"- {link('Explorer ' + m)}" for m in months] or ["No trades yet."]) + ["", link("Home")])
+
+def explorer_month(m, l):
+    L = [front(type="explorer-trades", month=m, tags="[explorer]"), f"# Explorer {m}", "", TOP, link("Explorer"), ""]
+    for t in l:
+        no = [n.lower() for k, n, _ in explorer.CHECKS if t["checks"].get(k) is False]
+        L.append(f"- **{'Buy' if t['direction'] == 'long' else 'Sell'} {vault.display(t['symbol'])}**, {when(t['filled_at'])}" + (f". Failed: {', '.join(no)}" if no else ". Passed every check") + ". " + (paperbook.lesson(t) or "Still open."))
+    return "\n".join(L)
 
 def event_note(x):
     p = lambda v: "no prices stored" if v is None else f"{v:+.1f}%"

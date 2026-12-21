@@ -172,7 +172,7 @@ def rank_answer(text, mine):
     now = int(time.time()); h = "1w" if re.search(r"\bweek\b", text) else "1d"; down = bool(re.search(r"\b(down|fall|falling|drop|crash|lower|lose)\b", text)) and not re.search(r"\bup\b", text)
     kind = "crypto" if re.search(r"\b(coins?|crypto\w*)\b", text) else "stock" if re.search(r"\b(stocks?|shares?)\b", text) else None; out = []; leads = {}; m = forecast.models(now)
     if not m or not m["models"]: return say("I can't forecast yet. The model needs the long price history and trains in the background after SETOCX starts.")
-    for s in config.STOCKS + config.CRYPTO:
+    for s in config.base():                                                                                # only assets the forecasts were tested on
         if kind in (None, config.asset_class(s)):
             f = forecast.make(s, h, now, m, leads=leads)
             if "why" not in f: out.append((s, forecast.view(s, h, f)))

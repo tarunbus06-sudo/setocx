@@ -101,7 +101,7 @@ def _extra(d):
     try:
         from . import forecast
         now = int(time.time()); m = forecast.models(now); leads = {}
-        d["forecasts"] = [{"symbol": s, "horizon": "1 day", **{k: f[k] for k in ("call", "up", "down", "hitRate", "alwaysUp")}} for s in config.STOCKS + config.CRYPTO if "call" in (f := forecast.view(s, "1d", forecast.make(s, "1d", now, m, leads=leads)))] if m else []
+        d["forecasts"] = [{"symbol": s, "horizon": "1 day", **{k: f[k] for k in ("call", "up", "down", "hitRate", "alwaysUp")}} for s in config.base() if "call" in (f := forecast.view(s, "1d", forecast.make(s, "1d", now, m, leads=leads)))] if m else []
     except Exception:
         d["forecasts"] = None
     return d

@@ -113,7 +113,7 @@ def walk(t, h, oos_from=OOS_FROM):
 def train(now, syms=None):
     """Both models for each class and horizon, with their unseen-day record. Only finished days whose outcome is known before the 1st of this month are used to fit."""
     cut = pd.Timestamp(datetime.fromtimestamp(now, timezone.utc).date().replace(day=1)); out = {"version": VERSION, "cutoff": str(cut.date()), "trainedAt": int(now), "models": {}}
-    daily = {s: odds.daily(s, now) for s in (syms or config.STOCKS + config.CRYPTO)}
+    daily = {s: odds.daily(s, now) for s in (syms or config.base())}
     for cls in ("stock", "crypto"):
         t = table(daily, cls)
         for h in H:
@@ -239,7 +239,7 @@ def issue(now=None):
     n = 0; leads = {}
     with bookdb.db() as c: done = {(r["symbol"], r["horizon"], r["slot"]) for r in c.execute("SELECT symbol,horizon,slot FROM forecasts WHERE kind='auto' AND issued_at>?", (now - 12 * DAY,))}
     clock = None
-    for s in config.STOCKS + config.CRYPTO:
+    for s in config.base():
         for h in H:
             slot = now // DAY if config.asset_class(s) == "crypto" else ends(s, h, now)
             if (s, h, slot) in done: continue

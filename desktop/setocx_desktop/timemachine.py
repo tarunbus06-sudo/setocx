@@ -163,6 +163,7 @@ def build(now=None):
     """Replays everything up to last Sunday and stores it. Takes about half a minute."""
     now = int(now or time.time()); cut = learn.last_sunday(now)
     with vault.engine() as e: bars, _ = learn.load_before(e, cut, 12 * 365)
+    bars = {s: d for s, d in bars.items() if s not in config.ADDED}                                # Amendment 9: the same assets as when the lessons were judged
     for s, d in bars.items(): d["symbol"] = s
     tr = replay(bars) if bars else []
     with db() as c: les, keep = once(lessons(tr), tr, bookdb.get(c, "verdict"))

@@ -105,6 +105,8 @@ def decision_table(bars, news, setup=None, spike=False):
             if stale[i]:
                 f["stale"] = True                                     # rule DQ-1: no idea from this bar
             t = int(ts[i]) + BAR
+            if not config.trainable(sym, t):
+                continue                                              # Amendment 9: no hindsight from assets added later
             lo = bisect.bisect_right(pub, t - 48 * H); hi = bisect.bisect_right(pub, t)     # published <= t only
             n = hi - lo
             if n:

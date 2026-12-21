@@ -142,14 +142,14 @@ def test_alert_fires_once_and_only_on_fresh_prices(v, monkeypatch):
 def test_refresh_keeps_old_price_when_the_source_fails(v, monkeypatch):
     _, vault, _ = v
     last = SUN // H * H; clock = [SUN]; monkeypatch.setattr(vault.time, "time", lambda: clock[0])
-    monkeypatch.setattr(vault, "coin_name", lambda s: "Dogecoin"); monkeypatch.setattr(vault, "fetch", lambda s, d: bars(s, last, 60))
-    vault.add("DOGE", "crypto"); assert one(vault, "DOGE-USD", SUN)["state"] == "ok" and one(vault, "DOGE-USD", SUN)["name"] == "Dogecoin"
+    monkeypatch.setattr(vault, "coin_name", lambda s: "Shiba Inu"); monkeypatch.setattr(vault, "fetch", lambda s, d: bars(s, last, 60))
+    vault.add("SHIB", "crypto"); assert one(vault, "SHIB-USD", SUN)["state"] == "ok" and one(vault, "SHIB-USD", SUN)["name"] == "Shiba Inu"
     def down(*a): raise vault.Unavailable()
     monkeypatch.setattr(vault, "_crypto_rows", down); clock[0] = SUN + 1500; vault.refresh()
-    a = one(vault, "DOGE-USD", SUN + 1500); assert a["state"] == "stale" and a["price"] == 159 and a["asOf"] == SUN
+    a = one(vault, "SHIB-USD", SUN + 1500); assert a["state"] == "stale" and a["price"] == 159 and a["asOf"] == SUN
     monkeypatch.setattr(vault, "_crypto_rows", lambda s, d: bars(s, last, 60, price=lambda i: 200 + i)); vault.refresh()
-    assert one(vault, "DOGE-USD", SUN + 1500)["price"] == 259
-    vault.remove("DOGE-USD"); vault.store_rows("DOGE-USD", bars("DOGE-USD", last, 3))                # a late download never brings a removed asset back
+    assert one(vault, "SHIB-USD", SUN + 1500)["price"] == 259
+    vault.remove("SHIB-USD"); vault.store_rows("SHIB-USD", bars("SHIB-USD", last, 3))                # a late download never brings a removed asset back
     with vault.db() as c: assert c.execute("SELECT COUNT(*) FROM candles").fetchone()[0] == 0
 
 def test_yahoo_and_alpaca_bars_are_not_mixed(v, monkeypatch):

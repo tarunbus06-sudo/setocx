@@ -426,6 +426,10 @@ def run_strategies(conn, now=None):
         n["ml"] = learn_ml.run_strategies_ml(conn, now)
     except Exception as e:                                           # the ML shadow is measurement only; never break the cycle
         db.err(conn, "learning-ml", e, now); n["ml"] = {"error": str(e)[:100]}
+    try:
+        n["explorer"] = len(ranker.save(conn, ranker.explore(conn, now), strategy=config.STRAT_EXPLORER))
+    except Exception as e:                                           # practice only; never break the cycle
+        db.err(conn, "explorer", e, now); n["explorer"] = 0
     return n
 
 def champion_info(conn, now=None):

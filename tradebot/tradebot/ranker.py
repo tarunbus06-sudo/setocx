@@ -1,6 +1,7 @@
 """Rule-based scoring. Requires news AND price to agree; zero ideas is a valid result.
 Point-in-time: only COMPLETED bars (ts + bar <= asof) and news published <= asof are used."""
 import json, math, time, uuid
+from dataclasses import replace
 from . import config, db, dq, features
 
 MAX_BARS = 10000          # bars loaded per symbol: the daily ATR(14) is Wilder-smoothed, so live needs ~1 year of history to equal the backtest value
@@ -179,6 +180,16 @@ def rank_all(conn, top=5, min_score=20.0, asof=None, setup=None, max_watch=10, n
             (watch if idea["signal"] == "watch" else ideas).append(idea)
     ideas.sort(key=lambda i: i["score"], reverse=True); watch.sort(key=lambda i: i["score"], reverse=True)
     return ideas[:top], watch[:max_watch]
+
+def explore(conn, asof=None):
+    """Free practice (explorer-v1, Amendment 9): every asset with a clear price direction, whatever the news, the strength or the costs say. Stop, target, time limit and the data
+    checks stay. Each idea notes which of the bot's checks it would have passed, so results can show which checks matter."""
+    asof = int(asof or time.time()); live = config.SETUP_1H
+    ideas, _ = rank_all(conn, top=10 ** 6, min_score=0, asof=asof, setup=replace(live, max_cost_r=None, reach_guard=False, model_version=config.EXPLORER_VERSION), use_news=False)
+    for i in ideas:
+        ns, n = news_score(conn.execute("SELECT n.sentiment, n.published_at FROM news n, json_each(n.symbols) j WHERE j.value=? AND n.published_at<=? AND n.published_at>?", (i["symbol"], asof, asof - 48 * 3600)).fetchall(), asof)
+        i["risk"]["checks"] = {"news": bool(n and ns * (1 if i["direction"] == "long" else -1) >= MIN_NEWS_SENT), "strength": i["score"] >= 20, "cost": i["risk"]["costR"] <= live.max_cost_r}
+    return ideas
 
 def rank(conn, top=5, min_score=20.0, asof=None, setup=None):
     return rank_all(conn, top, min_score, asof, setup)[0]

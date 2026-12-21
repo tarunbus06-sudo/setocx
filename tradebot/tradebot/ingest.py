@@ -224,10 +224,10 @@ def ensure_depth(conn, now=None):
     history (at most one attempt a day; a symbol that cannot supply it, e.g. listed later, just keeps what exists). Returns rows stored."""
     now = int(now or time.time()); n = 0
     last = conn.execute("SELECT value FROM meta WHERE key='depth_try'").fetchone()
-    if last and now - int(last["value"]) < 86400:
+    new = {s for s in config.CRYPTO + config.STOCKS if not conn.execute("SELECT 1 FROM candles WHERE symbol=? LIMIT 1", (s,)).fetchone()}
+    if last and now - int(last["value"]) < 86400 and not new:
         return 0
-    short = {r["symbol"] for r in conn.execute("SELECT symbol, MIN(ts) lo FROM candles WHERE timeframe=? GROUP BY symbol", (config.DEFAULT_SETUP.timeframe,)) if r["lo"] > now - DEPTH_MIN_SPAN}
-    short |= {s for s in config.CRYPTO + config.STOCKS if not conn.execute("SELECT 1 FROM candles WHERE symbol=? LIMIT 1", (s,)).fetchone()}
+    short = new if last and now - int(last["value"]) < 86400 else new | {r["symbol"] for r in conn.execute("SELECT symbol, MIN(ts) lo FROM candles WHERE timeframe=? GROUP BY symbol", (config.DEFAULT_SETUP.timeframe,)) if r["lo"] > now - DEPTH_MIN_SPAN}
     if not short:
         return 0
     conn.execute("INSERT OR REPLACE INTO meta VALUES('depth_try', ?)", (str(now),))
@@ -235,7 +235,7 @@ def ensure_depth(conn, now=None):
     for sym in [s for s in config.CRYPTO if s in short]:
         for name, fn in (("coinbaseexchange", "coinbase"), ("kraken", "kraken")):
             try:
-                rows = _ccxt_candles(name, sym, fn, days=DEPTH_DAYS, pages=pages); _store_candles(conn, rows); n += len(rows); break
+                rows = _ccxt_candles(name, sym, fn, days=DEPTH_DAYS, pages=pages); _store_candles(conn, rows); conn.commit(); n += len(rows); break
             except Exception as e:
                 db.err(conn, fn, e)
     st = [s for s in config.STOCKS if s in short]
@@ -272,13 +272,14 @@ def run_ingest(conn):
     for sym in config.CRYPTO:
         for name, fn in CRYPTO_PROVIDERS:
             try:
-                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); n_c += len(rows); break
+                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); conn.commit(); n_c += len(rows); break
             except Exception as e:
                 db.err(conn, name, e)
     try:
         second_source(conn)
     except Exception as e:
         db.err(conn, "kraken", e)
+    conn.commit()                                                     # never hold the write lock during the slow downloads
     stock_done = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
         try:
@@ -291,10 +292,13 @@ def run_ingest(conn):
                 rows = after_main_source(conn, sym, yahoo_candles(sym)); _store_candles(conn, rows); db.ok(conn, "yahoo-bars"); n_c += len(rows)
             except Exception as e:
                 db.err(conn, "yahoo-bars", e)
+    conn.commit()
     news_ok = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY:
         try:
-            n_n += _store_news(conn, alpaca_news(config.STOCKS + config.CRYPTO)); db.ok(conn, "alpaca-news"); news_ok = True
+            for group in (config.base(), [s for s in config.STOCKS if s in config.ADDED]):      # one call returns the newest 50: a longer list must not push out the first group's news
+                if group: n_n += _store_news(conn, alpaca_news(group))
+            db.ok(conn, "alpaca-news"); news_ok = True
         except Exception as e:
             db.err(conn, "alpaca-news", e)
     if not news_ok and config.FINNHUB_API_KEY:

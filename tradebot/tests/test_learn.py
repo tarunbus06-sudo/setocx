@@ -250,7 +250,7 @@ def test_run_strategies_tags_champion_all_candidates_and_shadow_separately():
         assert (config.STRAT_CHALLENGER, learn.shadow_version({"news_w": 0.5, "min_score": 20.0, "stop_mult": 1.25})) in by
     assert not any(s == config.STRAT_CHAMPION and "-ch-" in v for (s, v) in by)               # shadows never carry the champion tag
     again = learn.run_strategies(conn, asof); again.pop("ml")
-    assert again == {"champion": 0, "all_candidates": 0, "challenger": 0, "spike": 0}   # deduped per strategy + version
+    assert again == {"champion": 0, "all_candidates": 0, "challenger": 0, "spike": 0, "explorer": 0}   # deduped per strategy + version
 
 
 def test_all_candidates_never_reach_the_dashboard_feed_or_the_track_record(tmp_path, monkeypatch):

@@ -10,7 +10,7 @@ import pandas as pd
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from tradebot import api, config, db as edb, learn, market, paper
-from . import bookdb, council, forecast, memory, review, trust, vault
+from . import bookdb, council, explorer, forecast, memory, review, trust, vault
 
 VERSION = "paper-v1"
 START, RISK, MAX_SHARE, MIN_STAKE = 10000.0, 0.005, 0.25, 50.0      # £; 0.5% of the account at risk per trade; at most a quarter of the account in one trade
@@ -26,7 +26,7 @@ def _js(x): return json.loads(x) if x else None
 def last(e, sym): return api.last_close(e, sym)
 def costs(cls): return 2 * config.COST_BPS[cls] / 1e4
 def risk_share(fill, stop, cls): return abs(fill - stop) / fill + costs(cls) + config.STOP_SLIPPAGE_BPS / 1e4      # what the stop really costs, as a share of the stake
-def stake(equity, cash, share): return round(max(0.0, min(RISK * equity / share, MAX_SHARE * equity, cash)), 2)
+def stake(equity, cash, share, risk=RISK, most=MAX_SHARE): return round(max(0.0, min(risk * equity / share, most * equity, cash)), 2)
 def known(t):
     """When the result could be known: a stop or target is seen when its hourly bar ends, a time limit at the limit itself."""
     return t["closed_at"] + (0 if t["status"] in ("expired", "closed") else config.BAR_SECONDS)
@@ -39,13 +39,13 @@ def can_undo(t, now): return t["status"] == "open" and not t["filled_at"] and no
 def mark(t, px): return (px / t["fill"] - 1) * (1 if t["direction"] == "long" else -1) * 100 - 100 * costs(t["asset_class"])
 
 # ---------- one account ----------
-def account(trades, start, now):
+def account(trades, start, now, risk=RISK, most=MAX_SHARE):
     """Replays the trades in time order. A trade there is no free virtual cash for is left out, for every account alike."""
     ev = [(t["filled_at"], 1, t["id"], t) for t in trades] + [(known(t), 0 if known(t) > t["filled_at"] else 2, t["id"], t) for t in trades if t["closed_at"]]
     cash, held, done, left_out, line, peak, dd = START, {}, [], [], [{"t": start, "c": START}], START, 0.0
     for t, kind, i, x in sorted(ev, key=lambda x: x[:3]):
         if kind == 1:
-            s = stake(cash + sum(held.values()), cash, risk_share(x["fill"], x["stop"], x["asset_class"]))
+            s = stake(cash + sum(held.values()), cash, risk_share(x["fill"], x["stop"], x["asset_class"]), risk, most)
             if s < MIN_STAKE: left_out.append(i); continue
             held[i] = s; cash -= s
         elif i in held:
@@ -77,7 +77,7 @@ def bot_trades(e, start, strategy=config.STRAT_CHAMPION):
         ef, ea = _js(r["evidence_for"]) or [], _js(r["evidence_against"]) or []; done = r["status"] != "open"
         t = {"id": r["id"], "who": "bot", "symbol": r["symbol"], "asset_class": r["asset_class"], "direction": r["direction"], "fill": r["entry"], "stop": r["stop"], "target": r["target"], "filled_at": r["filled_at"],
              "closed_at": r["closed_at"] if done else None, "ret": r["return_pct"], "r": r["r_multiple"], "status": r["status"], "exit": r["exit_price"], "created_at": r["created_at"], "expires_at": r["expires_at"],
-             "hypothesis": r["hypothesis"], "evidence_for": ef, "evidence_against": ea, "mark": None,
+             "hypothesis": r["hypothesis"], "evidence_for": ef, "evidence_against": ea, "mark": None, "checks": (_js(r["risk"]) or {}).get("checks") or {},
              "tags": memory.tags({"direction": r["direction"], "asset_class": r["asset_class"], "features": _js(r["features"]), "evidence_for": ef, "evidence_against": ea, "score": r["score"], "t": r["created_at"]})}
         px = None if done else last(e, r["symbol"])
         if px: t["mark"] = mark(t, px)
@@ -247,7 +247,7 @@ def edge(e, now):
 
 def learning(e, now):
     """The bot's own virtual trades and what the last trainings did with them."""
-    q = lambda w: e.execute("SELECT COUNT(*) FROM (SELECT DISTINCT symbol,direction,created_at FROM ideas WHERE filled_at IS NOT NULL AND " + edb.COUNTABLE + " AND " + w + ")").fetchone()[0]
+    q = lambda w: e.execute("SELECT COUNT(*) FROM (SELECT DISTINCT symbol,direction,created_at FROM ideas WHERE strategy!='explorer' AND filled_at IS NOT NULL AND " + edb.COUNTABLE + " AND " + w + ")").fetchone()[0]
     out = {"open": q("status='open'"), "closed": q("status!='open' AND r_multiple IS NOT NULL"), "next": learn.last_sunday(now) + learn.WEEK, "runs": []}
     for k, name, new, old in (("param", "Rule settings", "challenger", "champion"), ("ml", "Machine learning filter", "kept", "base")):
         r = e.execute("SELECT * FROM challenger_runs WHERE kind=? ORDER BY cutoff DESC LIMIT 1", (k,)).fetchone()
@@ -261,7 +261,7 @@ def collect(e, c, now):
     start = bookdb.start(now); got, wait, skips = user_trades(e, c); bot = bot_trades(e, start); rl = rules(e, c, start); sg = signals(e, start); op = review.opus_confirmed_ids(e); ag = council_agreed(e, bot)
     avoid = lambda t: any(r["side"] == "avoid" for r in memory.matching(memory.active_at(rl, t["created_at"]), t["tags"]))
     sel = {"you": got, "bot": bot, "opus": [t for t in bot if t["id"] in op], "council": [t for t in bot if t["id"] in ag], "memory": [t for t in bot if not avoid(t) and not trust.is_off(sg, trust.kind(t), t["created_at"])]}
-    return {"start": start, "books": {k: account(v, start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "signals": sg, "real": real_trades(c)}
+    return {"start": start, "books": {k: account(v, start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "signals": sg, "real": real_trades(c), "explorer": explorer.book(e, now)}
 
 def pilot(e, d, now):
     """What the bot's account did by itself: running and waiting trades, and the last 24 hours."""
@@ -283,7 +283,7 @@ def overview(now=None):
                "books": [{"key": k, "name": n, **{x: b[k][x] for x in ("equity", "profit", "profitPct", "winRate", "drawdownPct", "line")}, "trades": len(b[k]["closed"]), "open": len(b[k]["open"]), "best": slim(b[k]["best"]), "worst": slim(b[k]["worst"]),
                           "leftOut": len(b[k]["leftOut"])} for k, n in BOOKS] + [{"key": "spy", "name": "Just holding SPY", **s, "trades": None, "open": None, "winRate": None, "best": None, "worst": None, "leftOut": 0}],
                "open": [row(t) for t in b["you"]["open"] + d["waiting"]], "closed": [row(t) for t in b["you"]["closed"][::-1][:100]], "missed": [row(t) for t in d["missed"][-10:]],
-               "botOpen": [row(t) for t in b["bot"]["open"]], "botClosed": [row(t) for t in b["bot"]["closed"][::-1][:50]], "skips": [row(t) for t in d["skips"][::-1][:30]],
+               "botOpen": [row(t) for t in b["bot"]["open"]], "botClosed": [row(t) for t in b["bot"]["closed"][::-1][:50]], "explorer": explorer.page(d["explorer"]), "skips": [row(t) for t in d["skips"][::-1][:30]],
                "weeks": [weekly(b, d["skips"], w, w + 8 * 86400), weekly(b, d["skips"], pw, w)], "learning": learning(e, now),
                "real": {"trades": [row(t) for t in d["real"][::-1][:200]], "closed": len(rc), "pnl": round(sum(t["pnl"] for t in rc), 2), "winRate": round(sum(t["pnl"] > 0 for t in rc) / len(rc), 3) if rc else None},
                "rules": [{k: r[k] for k in ("id", "title", "meaning", "status", "because", "trades", "winRate", "avgR", "avgRPlain", "next")} for r in d["rules"]]}
@@ -293,7 +293,7 @@ def summary(now=None):
     """Short facts for Ask SETOCX."""
     o = overview(now)
     return {"virtual_money": True, "currency": "GBP", "accounts": [{k: b[k] for k in ("name", "equity", "profit", "trades", "open", "winRate")} for b in o["books"]], "your_open_trades": [{k: t[k] for k in ("display", "direction", "mark", "filled_at")} for t in o["open"]][:10],
-            "this_week": o["weeks"][0]["text"], "ready_for_real_money": {r["who"]: r["text"] for r in o["ready"]}, "kinds_of_ideas": [{k: s[k] for k in ("name", "off", "trades", "avgR", "past")} for s in o["signals"]], "rules_learned": [{k: r[k] for k in ("title", "status", "because")} for r in o["rules"]][:10], "proven_edge": o["edge"]["proven"],
+            "explorer_practice_account": {**{k: o["explorer"][k] for k in ("equity", "profit", "open", "closed", "winRate")}, "checks": [{k: x[k] for k in ("name", "text")} for x in o["explorer"]["checks"]], "note": "Separate free practice. It never counts for the bot's record or the real-money check."}, "this_week": o["weeks"][0]["text"], "ready_for_real_money": {r["who"]: r["text"] for r in o["ready"]}, "kinds_of_ideas": [{k: s[k] for k in ("name", "off", "trades", "avgR", "past")} for s in o["signals"]], "rules_learned": [{k: r[k] for k in ("title", "status", "because")} for r in o["rules"]][:10], "proven_edge": o["edge"]["proven"],
             "forecast_record": [{"assets": g["assetClass"], "horizon": g["horizon"], "past_unseen_hit_rate": g["test"]["hitRate"], "always_up": g["test"]["alwaysUp"], "live_scored": g["live"]["calls"], "live_hit_rate": g["live"]["hitRate"]} for g in o["forecast"]["groups"]]}
 
 # ---------- background ----------
