@@ -86,13 +86,18 @@ SX.sim=new Proxy({},{get:(_,k)=>{if(!SX.live)return demoSim[k];
   add:async(symbol,side,qty,note)=>{await jf('/api/sim/positions',{method:'POST',body:JSON.stringify({symbol,side,qty,note})});await refreshSim()},
   close:async id=>{await jf(`/api/sim/positions/${id}/close`,{method:'POST',body:'{}'});await refreshSim()},reset:()=>{}};return L[k]}});
 async function refreshSim(){const[p,a]=await Promise.all([jf('/api/sim/positions'),jf('/api/sim/account')]);simPos=p;simAcc=a;SX.onUpdate()}
-SX.loadFeed=async()=>{
- try{const f=await jf('/api/feed');
+let good=null;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+SX.loadFeed=async(tries=window.SX_DESKTOP?5:1)=>{
+ try{const f=await jf('/api/feed',{timeout:window.SX_DESKTOP?20000:4000});
   const sy=await jf('/api/symbols');SX.universe.length=0;for(const k in bySym)delete bySym[k];
   sy.forEach(s=>{const o={...s,color:hue(s.symbol),seed:0};Object.defineProperty(o,'last',{get(){const m=mk[s.symbol];if(m!=null)return m;const a=pc[s.symbol+'|1D'];return a&&a.length?a[a.length-1].c:NaN}});SX.universe.push(o);bySym[s.symbol]=o});
   (f.markets||[]).forEach(m=>{mk[m.symbol]=m.last});
   SX.live=true;f.isDemo=false;f.ideas=f.ideas||[];f.watchlist=f.watchlist||[];f.news=f.news||[];f.markets=f.markets||[];f.sources=f.sources||[];
   jf('/api/analytics').then(a=>{an=a;SX.onUpdate()}).catch(()=>{});refreshSim().catch(()=>{});
   // seed last prices for universe from 1D history so levels/sim use real marks
-  return f}catch(e){SX.live=false;SX.liveError=String(e.message||e);return demoFeed()}};
+  good=f;return f}catch(e){SX.liveError=String(e.message||e);
+  if(good)return{...good,offline:true};                       // one slow or missed answer: keep the last real numbers and say so, never swap in demo ones
+  if(tries>1){await wait(2000);return SX.loadFeed(tries-1)}
+  SX.live=false;return demoFeed()}};
 })(window.SX);

@@ -206,3 +206,12 @@ def test_real_hit_rate_is_not_flagged_but_an_invented_one_is():
 def test_negative_percentages_from_the_data_are_not_flagged():
     d = data(); d["backtest"] = {"metrics": {"avgReturn": -0.0064}}
     assert assistant.check_reply("The average return was -0.64%.", d)[1] == [] and assistant.check_reply("The average return was -7.31%.", d)[1]
+
+def test_a_full_screen_of_data_still_carries_news_and_forecasts():
+    """With 37 symbols the data was over the old limit, so every headline was dropped before the AI saw the question."""
+    long = "x" * 200; full = idea(reasons=[long] * 4, evidence_for=[long] * 3, evidence_against=[long] * 3)
+    d = data(ideas=[full] * 8, watchlist=[full] * 8, prices=[{"symbol": f"S{i}", "price": 1.0, "change_pct": 0.1, "state": "live", "as_of": "2026-12-19T14:05:00Z"} for i in range(39)],
+             news=[{"ticker": "SOL-USD" if i == 11 else "SPY", "headline": f"headline {i} " + "y" * 150, "source": "x", "published_at": "t", "ai_note": None} for i in range(12)],
+             forecasts=[{"symbol": f"S{i}", "horizon": "1 day", "call": "up", "up": 52, "down": 48, "hitRate": 52, "alwaysUp": 52} for i in range(19)])
+    s = assistant._context_block(d, ["SOL-USD"]); o = json.loads(s)
+    assert len(s) <= assistant.CONTEXT_CHARS and len(o["forecasts"]) == 19 and len(o["news"]) >= 3 and o["news"][0]["headline"].startswith("headline 11") and len(o["ideas"]) >= 4

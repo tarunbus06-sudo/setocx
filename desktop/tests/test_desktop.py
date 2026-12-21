@@ -422,3 +422,23 @@ def test_frozen_price_ideas_are_never_on_top_or_sent_to_an_ai(env):
     for i, fault in (("a", 1), ("b", 0)):
         c.execute("INSERT INTO ideas(id,symbol,direction,strategy,signal,status,score,created_at,expires_at,data_fault) VALUES(?,'BTC-USD','long','champion','buy','open',50,?,?,?)", (i, now, now + 9999, fault))
     c.commit(); assert [r["id"] for r in analysis.eligible(c)] == ["b"]
+
+def test_slow_ai_reviews_never_hold_up_prices_and_ideas(env, monkeypatch):
+    """The council and Opus can take many minutes. Prices, stops and new ideas must keep going meanwhile, with one AI round at a time and the council before Opus."""
+    import threading
+    from setocx_desktop import council, review, run, storage, versus
+    from tradebot import ingest, learn
+    go, begun, order, cycles = threading.Event(), threading.Event(), [], []
+    monkeypatch.setattr(council, "news_notes", lambda c: order.append("notes")); monkeypatch.setattr(council, "safe_tick", lambda: order.append("council"))
+    def opus(): order.append("opus"); begun.set(); assert go.wait(10)
+    monkeypatch.setattr(review, "tick", opus); monkeypatch.setattr(versus, "tick", lambda: None); monkeypatch.setattr(storage, "tick", lambda: None)
+    monkeypatch.setattr(ingest, "run_ingest", lambda c: cycles.append(1)); monkeypatch.setattr(learn, "run_cycle", lambda c, weekly: None); monkeypatch.setattr(learn, "weekly_job_background", lambda p: None)
+    class Stop(Exception): pass
+    def sleep(s):
+        assert begun.wait(10)
+        if len(cycles) == 3: raise Stop
+    monkeypatch.setattr(run, "time", type("T", (), {"sleep": staticmethod(sleep)}))
+    with pytest.raises(Stop): run.refresh_loop()
+    assert len(cycles) == 3 and order == ["notes", "council", "opus"] and run.ai_round() is False
+    go.set(); assert run._ai.acquire(timeout=10); run._ai.release()
+    monkeypatch.setattr(review, "tick", lambda: 1 / 0); assert run.ai_round() is False and not run._ai.locked()             # a crash frees the slot and is shown

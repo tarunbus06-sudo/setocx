@@ -275,3 +275,59 @@ def test_bars_missed_while_the_pc_was_off_are_downloaded(monkeypatch):
     monkeypatch.setattr(ingest, "CRYPTO_PROVIDERS", [("coinbase", fake)])
     ingest.run_ingest(conn); ingest.run_ingest(conn); assert asked == [35, 35]
     conn.execute("UPDATE candles SET ts=ts-60*86400"); ingest.run_ingest(conn); assert asked[-1] >= 60
+
+
+def test_a_finnhub_key_never_reaches_the_stored_error(monkeypatch, tmp_path):
+    """requests quotes the full address in its errors, and stored errors are shown on screen and copied every week."""
+    import requests, sqlite3
+    key = "SECRETKEY1234567890"; seen = {}
+    monkeypatch.setattr(config, "FINNHUB_API_KEY", key); monkeypatch.setattr(ingest.time, "sleep", lambda s: None)
+    def get(url, params=None, headers=None, timeout=None):
+        r = requests.Response(); r.status_code = 401; r.reason = "Unauthorized"; r.url = requests.Request("GET", url, params=params).prepare().url; seen.update(url=r.url, headers=headers); return r
+    monkeypatch.setattr(ingest.requests, "get", get); conn = db.connect(":memory:"); ingest.refresh_earnings(conn, ["AAPL"])
+    e = conn.execute("SELECT last_error FROM source_health WHERE name='finnhub-earnings'").fetchone()[0]
+    assert "401" in e and key not in e and key not in seen["url"] and seen["headers"]["X-Finnhub-Token"] == key
+    db.err(conn, "x", f"bad url https://a.b/c?token=other1&q=1 and {key}"); assert conn.execute("SELECT last_error FROM source_health WHERE name='x'").fetchone()[0] == "bad url https://a.b/c?token=***&q=1 and ***"
+    # an error stored by an earlier version is cleaned once, in the database and in its weekly copies
+    (tmp_path / "snapshots").mkdir(); files = [tmp_path / "setocx.db", tmp_path / "snapshots" / "tradebot-20261220.db"]
+    for f in files:
+        c = db.connect(f); c.execute("INSERT INTO source_health VALUES('finnhub-news',1,'for url: https://finnhub.io/x?symbol=A&token=OLDKEY99',2)"); c.commit(); c.close()
+    c = db.connect(files[0]); assert db.scrub_errors(c) == 2 and db.scrub_errors(c) == 0; c.close()
+    for f in files: assert "token=***" in sqlite3.connect(f).execute("SELECT last_error FROM source_health").fetchone()[0] and b"OLDKEY99" not in f.read_bytes()
+
+
+def test_nothing_waits_for_a_download(monkeypatch, tmp_path):
+    """The update may not hold the database while it waits for a website: the paper account, settings and learning write to the same file."""
+    import sqlite3
+    p = tmp_path / "t.db"; conn = db.connect(p); other = sqlite3.connect(p, timeout=0.05); calls = []
+    def slow(name, out=(), fail=False):
+        def f(*a, **k):
+            other.execute("INSERT OR REPLACE INTO meta VALUES('other', ?)", (name,)); other.commit(); calls.append(name)      # raises "database is locked" if the update holds it
+            if fail: raise RuntimeError("down")
+            return list(out)
+        return f
+    monkeypatch.setattr(config, "STOCKS", ["AAPL", "MSFT"]); monkeypatch.setattr(config, "CRYPTO", ["BTC-USD", "ETH-USD"]); monkeypatch.setattr(config, "GENERAL_RSS", ["https://a.b/1", "https://c.d/2"])
+    t = int(time.time()) // 3600 * 3600; bar = lambda s, src: ingest._row(s, t - 7200, 1, 1, 1, 1, 1, src); locked = lambda: [r[0] for r in conn.execute("SELECT name FROM source_health WHERE last_error LIKE '%locked%'")]
+    for down in (False, True):
+        calls.clear(); conn.execute("DELETE FROM meta"); conn.commit()
+        monkeypatch.setattr(ingest, "_ccxt_candles", lambda ex, s, label, **k: slow("depth " + label, [bar(s, label)], down and label == "coinbase")())
+        monkeypatch.setattr(ingest, "CRYPTO_PROVIDERS", [("coinbase", lambda s, days: slow("coinbase", [bar(s, "coinbase")], down)()), ("kraken", lambda s, days: slow("kraken", [bar(s, "kraken")])())])
+        monkeypatch.setattr(ingest, "kraken_candles", lambda s, days: slow("second", [bar(s, "kraken")])())
+        monkeypatch.setattr(ingest, "alpaca_candles", lambda s, **k: slow("alpaca", [bar(x, "alpaca-iex") for x in s], down)())
+        monkeypatch.setattr(ingest, "yahoo_candles", lambda s: slow("yahoo", [bar(s, "yahoo")])())
+        for n in ("alpaca_news", "finnhub_company_news", "yahoo_rss_news"): monkeypatch.setattr(ingest, n, slow(n, fail=down))
+        monkeypatch.setattr(ingest, "crypto_rss_news", slow("rss", fail=down)); monkeypatch.setattr(ingest, "finnhub_earnings_dates", slow("earnings", fail=down))
+        for k in ("ALPACA_KEY_ID", "ALPACA_SECRET_KEY", "FINNHUB_API_KEY"): monkeypatch.setattr(config, k, "k")
+        conn.execute("DELETE FROM earnings_cache"); conn.commit(); ingest.run_ingest(conn)
+        assert not locked() and not conn.in_transaction and calls.count("earnings") == 2 and calls.count("rss") == 2, locked()
+    assert {"depth kraken", "kraken", "yahoo", "finnhub_company_news", "yahoo_rss_news"} <= set(calls)
+
+
+def test_a_short_coinbase_outage_keeps_the_coinbase_bars(monkeypatch):
+    conn = db.connect(":memory:"); t = int(time.time()) // 3600 * 3600; bars = lambda src, a, b: [ingest._row("BTC-USD", t - i * 3600, 1, 1, 1, 1, 1, src) for i in range(a, b)]
+    monkeypatch.setattr(config, "STOCKS", []); monkeypatch.setattr(config, "CRYPTO", ["BTC-USD"]); monkeypatch.setattr(config, "GENERAL_RSS", [])
+    for n in ("ensure_depth", "second_source", "refresh_earnings"): monkeypatch.setattr(ingest, n, lambda *a: 0)
+    ingest._store_candles(conn, bars("coinbase", 3, 50)); get = lambda: [r[0] for r in conn.execute("SELECT source FROM candles ORDER BY ts DESC")]
+    monkeypatch.setattr(ingest, "CRYPTO_PROVIDERS", [("coinbase", lambda s, days: 1 / 0), ("kraken", lambda s, days: bars("kraken", 0, 50))])
+    ingest.run_ingest(conn); assert get() == ["kraken"] * 4 + ["coinbase"] * 46                                            # 3 new bars and the last, maybe unfinished one
+    monkeypatch.setattr(ingest, "CRYPTO_PROVIDERS", [("coinbase", lambda s, days: bars("coinbase", 0, 50))]); ingest.run_ingest(conn); assert set(get()) == {"coinbase"}

@@ -120,8 +120,8 @@ def finnhub_get(path, params, min_gap=1.1, retries=4):
         if wait > 0:
             time.sleep(wait)
         _last_call[0] = time.time()
-        r = requests.get("https://finnhub.io/api/v1" + path, params={**params, "token": config.FINNHUB_API_KEY},
-                         headers=config.UA, timeout=15)
+        r = requests.get("https://finnhub.io/api/v1" + path, params=params,
+                         headers={**config.UA, "X-Finnhub-Token": config.FINNHUB_API_KEY}, timeout=15)      # in a header: error messages quote the address
         if r.status_code == 429:
             time.sleep(float(r.headers.get("Retry-After", 2 ** attempt * 2)))
             continue
@@ -164,7 +164,7 @@ def refresh_earnings(conn, symbols, now=None, ttl_h=12, horizon_days=10):
             db.ok(conn, "finnhub-earnings"); n += 1
         except Exception as e:
             db.err(conn, "finnhub-earnings", e)
-    conn.commit()
+        conn.commit()                                                 # before the next download, so nobody waits for this one
     return n
 
 def earnings_in_window(conn, symbol, now, expires_at):
@@ -216,6 +216,11 @@ def after_main_source(conn, sym, rows):
     last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source='alpaca-iex'", (sym, config.TIMEFRAME)).fetchone()[0]
     return rows if last is None else [r for r in rows if r[2] >= last + 3600]
 
+def after_coinbase(conn, sym, rows):
+    """Kraken steps in only where Coinbase has nothing yet (and for its last, maybe unfinished bar), so a short outage does not rewrite weeks of Coinbase bars."""
+    last = conn.execute("SELECT MAX(ts) FROM candles WHERE symbol=? AND timeframe=? AND source='coinbase'", (sym, config.TIMEFRAME)).fetchone()[0]
+    return rows if last is None else [r for r in rows if r[2] >= last]
+
 DEPTH_DAYS = 420            # the daily ATR(14) uses Wilder smoothing: it needs ~1 year of history to equal the backtest's value (factor (13/14)^n)
 DEPTH_MIN_SPAN = 380 * 86400
 
@@ -230,14 +235,15 @@ def ensure_depth(conn, now=None):
     short = new if last and now - int(last["value"]) < 86400 else new | {r["symbol"] for r in conn.execute("SELECT symbol, MIN(ts) lo FROM candles WHERE timeframe=? GROUP BY symbol", (config.DEFAULT_SETUP.timeframe,)) if r["lo"] > now - DEPTH_MIN_SPAN}
     if not short:
         return 0
-    conn.execute("INSERT OR REPLACE INTO meta VALUES('depth_try', ?)", (str(now),))
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('depth_try', ?)", (str(now),)); conn.commit()
     pages = DEPTH_DAYS * 24 // 300 + 4
     for sym in [s for s in config.CRYPTO if s in short]:
         for name, fn in (("coinbaseexchange", "coinbase"), ("kraken", "kraken")):
             try:
-                rows = _ccxt_candles(name, sym, fn, days=DEPTH_DAYS, pages=pages); _store_candles(conn, rows); conn.commit(); n += len(rows); break
+                rows = _ccxt_candles(name, sym, fn, days=DEPTH_DAYS, pages=pages); rows = after_coinbase(conn, sym, rows) if fn == "kraken" else rows
+                _store_candles(conn, rows); conn.commit(); n += len(rows); break
             except Exception as e:
-                db.err(conn, fn, e)
+                db.err(conn, fn, e); conn.commit()
     st = [s for s in config.STOCKS if s in short]
     if st and config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY:
         try:
@@ -260,66 +266,75 @@ def second_source(conn, now=None, fetch=None):
         if not r or r["source"] != "coinbase" or conn.execute("SELECT 1 FROM second_source WHERE symbol=? AND ts=?", (sym, r["ts"])).fetchone():
             continue
         rows = [(x[0], x[2], x[6], "kraken") for x in (fetch or kraken_candles)(sym, days=1) if x[2] + bar <= now and x[7] and x[7] > 0]
-        conn.executemany("INSERT OR REPLACE INTO second_source VALUES(?,?,?,?)", rows); db.ok(conn, "kraken"); n += len(rows)
+        conn.executemany("INSERT OR REPLACE INTO second_source VALUES(?,?,?,?)", rows); db.ok(conn, "kraken"); conn.commit(); n += len(rows)
     return n
 
 def run_ingest(conn):
+    """Every download happens with no open transaction: commit after each stored item, or the paper account, settings and weekly learning wait for a slow website."""
     n_c = n_n = 0
+    db.scrub_errors(conn)
     try:
         n_c += ensure_depth(conn)
     except Exception as e:
         db.err(conn, "depth-backfill", e)
+    conn.commit()
     for sym in config.CRYPTO:
         for name, fn in CRYPTO_PROVIDERS:
             try:
-                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); _store_candles(conn, rows); db.ok(conn, name); conn.commit(); n_c += len(rows); break
+                rows = fn(sym, days=fetch_days(conn, sym, "coinbase", 35)); rows = after_coinbase(conn, sym, rows) if name == "kraken" else rows
+                _store_candles(conn, rows); db.ok(conn, name); conn.commit(); n_c += len(rows); break
             except Exception as e:
-                db.err(conn, name, e)
+                db.err(conn, name, e); conn.commit()
     try:
         second_source(conn)
     except Exception as e:
         db.err(conn, "kraken", e)
-    conn.commit()                                                     # never hold the write lock during the slow downloads
+    conn.commit()
     stock_done = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY and config.STOCKS:
         try:
             rows = alpaca_candles(config.STOCKS, days=max(fetch_days(conn, s, "alpaca-iex", 40) for s in config.STOCKS)); _store_candles(conn, rows); drop_backup_bars(conn, rows); db.ok(conn, "alpaca-bars"); n_c += len(rows); stock_done = True
         except Exception as e:
             db.err(conn, "alpaca-bars", e)
+        conn.commit()
     if not stock_done:
         for sym in config.STOCKS:
             try:
                 rows = after_main_source(conn, sym, yahoo_candles(sym)); _store_candles(conn, rows); db.ok(conn, "yahoo-bars"); n_c += len(rows)
             except Exception as e:
                 db.err(conn, "yahoo-bars", e)
-    conn.commit()
+            conn.commit()
     news_ok = False
     if config.ALPACA_KEY_ID and config.ALPACA_SECRET_KEY:
         try:
             for group in (config.base(), [s for s in config.STOCKS if s in config.ADDED]):      # one call returns the newest 50: a longer list must not push out the first group's news
-                if group: n_n += _store_news(conn, alpaca_news(group))
+                if group: n_n += _store_news(conn, alpaca_news(group)); conn.commit()
             db.ok(conn, "alpaca-news"); news_ok = True
         except Exception as e:
             db.err(conn, "alpaca-news", e)
+        conn.commit()
     if not news_ok and config.FINNHUB_API_KEY:
         try:
             now = datetime.now(timezone.utc)
             for sym in config.STOCKS:
-                n_n += _store_news(conn, finnhub_company_news(sym, now - timedelta(days=2), now))
+                n_n += _store_news(conn, finnhub_company_news(sym, now - timedelta(days=2), now)); conn.commit()
             db.ok(conn, "finnhub-news"); news_ok = True
         except Exception as e:
             db.err(conn, "finnhub-news", e)
+        conn.commit()
     if not news_ok:
         for sym in config.STOCKS:
             try:
                 n_n += _store_news(conn, yahoo_rss_news(sym)); db.ok(conn, "yahoo-rss")
             except Exception as e:
                 db.err(conn, "yahoo-rss", e)
+            conn.commit()
     for feed in config.GENERAL_RSS:
         try:
             n_n += _store_news(conn, crypto_rss_news(feed)); db.ok(conn, "rss:" + feed.split("/")[2])
         except Exception as e:
             db.err(conn, "rss:" + feed.split("/")[2], e)
+        conn.commit()
     refresh_earnings(conn, config.STOCKS)
     conn.commit()
     return n_c, n_n

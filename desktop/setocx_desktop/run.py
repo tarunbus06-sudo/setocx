@@ -44,20 +44,35 @@ def save_error(e):
     except Exception:
         pass
 
+_ai = threading.Lock()
+
+def ai_round():
+    """News notes, then the AI council, then the Opus review, in that order: the council may only remove ideas from Opus's queue. Returns False if a round is still going."""
+    if not _ai.acquire(blocking=False): return False
+    try:
+        from . import council, review, store
+        try: council.news_notes(store.conn())            # news notes: Gemini if its key is set, else NVIDIA (optional)
+        except Exception as e:
+            from tradebot import db
+            from . import keystore
+            c = store.conn(); db.err(c, "nvidia", keystore.redact(str(e))[:150]); c.commit()
+        council.safe_tick()                              # AI council: may only remove ideas from Opus's queue (optional)
+        review.tick()                                    # Opus review of gated ideas (optional, rate-limited)
+        return True
+    except Exception as e:
+        save_error(e); return False
+    finally:
+        _ai.release()
+
 def refresh_loop():
-    """Pulls fresh prices and news every few minutes, then lets NVIDIA write news notes and Opus review new gated ideas (spaced by the Settings interval and a daily cap)."""
+    """Pulls fresh prices and news every few minutes and lets the rules look for ideas. The AI steps can take many minutes, so they run beside it, one round at a time."""
     from tradebot import config, db, ingest, learn
-    from . import keystore
     while True:
         try:
             conn = db.connect(); ingest.run_ingest(conn)
             learn.run_cycle(conn, weekly=False)              # settle, then champion, spike and shadow ideas
             learn.weekly_job_background(config.DB_PATH)      # Sunday learning job and catch-up, in its own thread
-            from . import council, nim, review, store
-            try: council.news_notes(store.conn())            # news notes: Gemini if its key is set, else NVIDIA (optional)
-            except Exception as e: db.err(conn, 'nvidia', keystore.redact(str(e))[:150]); conn.commit()
-            council.safe_tick()                              # AI council: may only remove ideas from Opus's queue (optional)
-            review.tick()                                    # Opus review of gated ideas (optional, rate-limited)
+            if not _ai.locked(): threading.Thread(target=ai_round, daemon=True, name="ai-round").start()      # never makes prices or new ideas wait
             if conn.execute("SELECT 1 FROM source_health WHERE name='refresh'").fetchone(): db.ok(conn, "refresh"); conn.commit()      # an earlier failure is over
             from . import versus; versus.tick()              # NVIDIA's own verdict on the same ideas, recorded only (optional, own thread)
         except Exception as e:

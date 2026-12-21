@@ -1,4 +1,4 @@
-import sqlite3, time
+import pathlib, re, sqlite3, time
 from . import config
 
 # The one test for "this idea may count": not made from frozen prices (rule DQ-1) and not from before the live/backtest parity fix.
@@ -86,7 +86,7 @@ def _migrate(conn):
         conn.rollback(); raise
 
 def connect(path=None):
-    conn = sqlite3.connect(path or config.DB_PATH)
+    conn = sqlite3.connect(path or config.DB_PATH, timeout=30)       # several threads write here: wait for each other instead of failing
     conn.row_factory = sqlite3.Row
     from . import dq
     conn.executescript(SCHEMA + dq.DDL)
@@ -109,8 +109,38 @@ def ok(conn, name, now=None):
     conn.execute("INSERT INTO source_health(name,last_ok_at) VALUES(?,?) "
                  "ON CONFLICT(name) DO UPDATE SET last_ok_at=excluded.last_ok_at", (name, int(now or time.time())))
 
+_KEY_IN_URL = re.compile(r"(?i)\b(token|api_?key|key|secret)=[^&\s'\")]+")
+
+def redact(text):
+    """Network errors quote the full address. A key must never reach the database, the feed or the screen through one."""
+    s = _KEY_IN_URL.sub(r"\1=***", str(text))
+    for k in (config.FINNHUB_API_KEY, config.ALPACA_KEY_ID, config.ALPACA_SECRET_KEY):
+        if k and len(k) >= 6: s = s.replace(k, "***")
+    return s
+
+def scrub_errors(conn):
+    """Once per database: removes keys from errors stored by earlier versions, here and in the weekly copies next to it. Returns errors cleaned."""
+    if conn.execute("SELECT 1 FROM meta WHERE key='errors_scrubbed'").fetchone(): return 0
+    n = _scrub(conn)
+    path = next((r["file"] for r in conn.execute("PRAGMA database_list") if r["name"] == "main"), "")
+    for f in (pathlib.Path(path).parent / "snapshots").glob("tradebot-*.db") if path else ():
+        c = sqlite3.connect(f, timeout=30); c.row_factory = sqlite3.Row
+        try: n += _scrub(c)
+        except sqlite3.Error: pass                                     # an unreadable old copy must not stop the updates
+        finally: c.close()
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('errors_scrubbed','1')"); conn.commit()
+    return n
+
+def _scrub(conn):
+    n = 0; conn.execute("PRAGMA secure_delete=ON")                     # overwrite the old text in the file too
+    for r in conn.execute("SELECT name, last_error FROM source_health WHERE last_error IS NOT NULL").fetchall():
+        if (clean := redact(r["last_error"])) != r["last_error"]:
+            conn.execute("UPDATE source_health SET last_error=? WHERE name=?", (clean, r["name"])); n += 1
+    conn.commit()
+    return n
+
 def err(conn, name, e, now=None):
-    msg = str(e)[:200]
+    msg = redact(e)[:200]                                              # redact first: a cut-off key would no longer match
     conn.execute("INSERT INTO source_health(name,last_error,last_error_at) VALUES(?,?,?) "
                  "ON CONFLICT(name) DO UPDATE SET last_error=excluded.last_error, last_error_at=excluded.last_error_at",
                  (name, msg, int(now or time.time())))

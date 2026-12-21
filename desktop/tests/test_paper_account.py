@@ -1,5 +1,5 @@
 """Phase 1: paper account, Today, forecasts, trade memory, Obsidian notes, real-trade log. Prices here are made up for the tests. No test uses the network."""
-import json, re, time
+import json, os, re, time
 import numpy as np, pandas as pd
 import pytest
 from test_desktop import env  # noqa: F401
@@ -456,6 +456,7 @@ def test_autopilot_shows_an_idea_without_cash_as_left_out(m):
     x = {"id": "z", "symbol": BTC, "direction": "long", "group": "ideas"}; p = {"open": [], "waiting": [], "leftOut": ["z"]}
     assert m.today.auto_state(x, p) == {"what": "left"} and m.today.auto_state({**x, "id": "y"}, p) == {"what": "soon"} and m.today.auto_state({**x, "group": "near"}, p) == {"what": "near"}
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows shortcuts")
 def test_autostart_is_off_until_asked_and_only_touches_its_own_shortcut(m, monkeypatch, tmp_path):
     from setocx_desktop import autostart
     d = tmp_path / "Startup"; d.mkdir(); (d / "other.lnk").write_text("x"); monkeypatch.setenv("SETOCX_STARTUP_DIR", str(d))

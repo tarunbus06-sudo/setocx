@@ -1,11 +1,12 @@
 """Disk use, automatic clean-up and the storage limit. Anything removed goes to the Windows Recycle Bin, never straight to deletion.
 Never touched: setocx.db (ideas, paper results, settings) and the API keys. The history file backtest_v2.db is only moved when the limit is exceeded."""
-import ctypes, json, os, pathlib, shutil, subprocess, sys, time
+import ctypes, json, os, pathlib, shutil, sqlite3, subprocess, sys, time
 from . import paths, store
 
 DEFAULTS = {"storage_auto": True, "storage_cap_mb": 2000}
 MAIN, HISTORY, TEMP = "setocx.db", "backtest_v2.db", "backtest.db"
 KEEP_REPORT_DAYS, KEEP_BACKUP_DAYS = 30, 2
+OWN, OWN_KEPT = ("paper.db", "vault.db"), 7          # the paper accounts and the Vault: one copy a day, the last 7 kept
 
 def settings(c):
     return {"auto": store.get_setting(c, "storage_auto", True), "capMB": store.get_setting(c, "storage_cap_mb", 2000)}
@@ -105,8 +106,24 @@ def clean(c, now=None):
     if moved: store.set_setting(c, "storage_last_clean", out)
     return out
 
+def back_up(now=None):
+    """Daily copies of the paper accounts and the Vault in the snapshots folder (the engine copies setocx.db there every week). Returns the copies made."""
+    d = paths.data_dir(); s = d / "snapshots"; day = time.strftime("%Y%m%d", time.gmtime(now or time.time())); made = []
+    for name in OWN:
+        src, stem = d / name, name[:-3]; out = s / f"{stem}-{day}.db"
+        if not src.exists() or out.exists(): continue
+        s.mkdir(exist_ok=True); tmp = out.with_suffix(".tmp"); tmp.unlink(missing_ok=True)
+        a, b = sqlite3.connect(src, timeout=30), sqlite3.connect(tmp)
+        try: a.backup(b)
+        finally: a.close(); b.close()
+        tmp.replace(out); made.append(out.name)                      # a half-made copy never looks like a finished one
+        for old in sorted(s.glob(f"{stem}-????????.db"))[:-OWN_KEPT]: old.unlink()
+    return made
+
 def tick():
     """Called from the refresh loop."""
+    try: back_up()
+    except (OSError, sqlite3.Error): pass                            # a full disk must not stop the clean-up that frees it
     c = store.conn()
     if busy(): return "busy"
     compress_history(c)

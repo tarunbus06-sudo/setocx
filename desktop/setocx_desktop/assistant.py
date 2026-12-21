@@ -15,7 +15,7 @@ STATUS = "No proven edge yet. Paper only, not financial advice."
 LABEL = "AI answer from SETOCX data. Unvalidated, can be wrong, not financial advice."
 MAX_Q = 800
 MAX_HISTORY = 6
-CONTEXT_CHARS = 14000
+CONTEXT_CHARS = 28000
 PROVIDERS = ("nvidia", "gemini")
 
 class AssistantError(Exception):
@@ -236,9 +236,10 @@ def _context_block(data, syms):
     if syms:                                              # put news about the named symbols first
         d["news"] = sorted(d["news"], key=lambda n: n["ticker"] not in syms)
     s = json.dumps(d, default=str, separators=(",", ":"))
-    while len(s) > CONTEXT_CHARS and d["news"]:
-        d["news"] = d["news"][:-2]; s = json.dumps(d, default=str, separators=(",", ":"))
-    return s[:CONTEXT_CHARS * 2]
+    for key, keep in (("news", 6), ("watchlist", 3), ("news", 3), ("ideas", 4), ("watchlist", 0), ("news", 0), ("ideas", 0)):      # shorten lists, never cut the text: half a JSON loses whole sections
+        while len(s) > CONTEXT_CHARS and len(d.get(key) or []) > keep:
+            d[key] = d[key][:-1]; s = json.dumps(d, default=str, separators=(",", ":"))
+    return s
 
 def call_model(c, provider, system, messages):
     if provider == "gemini":
