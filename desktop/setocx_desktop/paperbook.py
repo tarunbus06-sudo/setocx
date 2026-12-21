@@ -263,6 +263,14 @@ def collect(e, c, now):
     sel = {"you": got, "bot": bot, "opus": [t for t in bot if t["id"] in op], "council": [t for t in bot if t["id"] in ag], "memory": [t for t in bot if not avoid(t) and not trust.is_off(sg, trust.kind(t), t["created_at"])]}
     return {"start": start, "books": {k: account(v, start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "signals": sg, "real": real_trades(c)}
 
+def pilot(e, d, now):
+    """What the bot's account did by itself: running and waiting trades, and the last 24 hours."""
+    b = d["books"]["bot"]; a = now - 86400; wait = [dict(r) for r in e.execute("SELECT id, symbol, direction, created_at FROM ideas WHERE strategy=? AND created_at>=? AND filled_at IS NULL AND status='open' AND expires_at>? AND " + edb.COUNTABLE + " ORDER BY created_at", (config.STRAT_CHAMPION, d["start"], now)).fetchall()]
+    done = [t for t in b["closed"] if known(t) > a]
+    with bookdb.db() as c: f = c.execute("SELECT COUNT(correct) n, COALESCE(SUM(correct),0) k FROM forecasts WHERE shown=1 AND scored_at>?", (a,)).fetchone()
+    return {"open": [{"id": t["id"], "symbol": t["symbol"], "display": vault.display(t["symbol"]), "direction": t["direction"], "mark": None if t["mark"] is None else round(t["mark"], 2), "pnl": t["pnl"], "filled_at": t["filled_at"]} for t in b["open"]],
+            "waiting": [{**t, "display": vault.display(t["symbol"])} for t in wait], "leftOut": b["leftOut"], "day": {"opened": sum(t["filled_at"] > a for t in b["open"] + b["closed"]), "finished": len(done), "pnl": round(sum(t["pnl"] for t in done), 2), "forecasts": f["n"], "right": f["k"]}}
+
 def readiness(d, s, now): return [trust.ready(k, d["books"][k], d["start"], now, s, known) for k in ("you", "bot")]
 
 def overview(now=None):
@@ -271,7 +279,7 @@ def overview(now=None):
     with vault.engine() as e, bookdb.db() as c:
         d = collect(e, c, now); b, w = d["books"], week_start(now); pw = week_start(w - 86400); s = spy(e, d["start"], now); rc = [t for t in d["real"] if t["ret"] is not None]
         slim = lambda x: x and {"display": vault.display(x["symbol"]), "pnl": x["pnl"]}
-        out = {"generatedAt": now, "startAt": d["start"], "startCash": START, "goal": GOAL, "edge": edge(e, now), "cash": b["you"]["cash"], "ready": readiness(d, s, now), "signals": d["signals"],
+        out = {"generatedAt": now, "autopilot": bookdb.autopilot(c), "startAt": d["start"], "startCash": START, "goal": GOAL, "edge": edge(e, now), "cash": b["you"]["cash"], "ready": readiness(d, s, now), "signals": d["signals"],
                "books": [{"key": k, "name": n, **{x: b[k][x] for x in ("equity", "profit", "profitPct", "winRate", "drawdownPct", "line")}, "trades": len(b[k]["closed"]), "open": len(b[k]["open"]), "best": slim(b[k]["best"]), "worst": slim(b[k]["worst"]),
                           "leftOut": len(b[k]["leftOut"])} for k, n in BOOKS] + [{"key": "spy", "name": "Just holding SPY", **s, "trades": None, "open": None, "winRate": None, "best": None, "worst": None, "leftOut": 0}],
                "open": [row(t) for t in b["you"]["open"] + d["waiting"]], "closed": [row(t) for t in b["you"]["closed"][::-1][:100]], "missed": [row(t) for t in d["missed"][-10:]],

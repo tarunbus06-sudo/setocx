@@ -1,9 +1,9 @@
 """Routes for Today, the £10,000 paper account, forecasts and the hand-kept log of real trades. Localhost only. No broker, no orders."""
-import functools, os, threading
+import functools, os, threading, time
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from . import forecast, paperbook, paths, routes, timemachine, today, tradenotes, vault
+from . import autostart, bookdb, forecast, paperbook, paths, routes, timemachine, today, tradenotes, vault
 
 router = APIRouter(prefix="/api", dependencies=[Depends(routes.guard)])
 Text = Annotated[str, Field(max_length=2000)]
@@ -67,6 +67,30 @@ class Answer(BaseModel):
 @router.post("/training/practice/{i}")
 @friendly
 def post_answer(i: str, b: Answer): return timemachine.answer(i, b.action)
+
+class Switch(BaseModel):
+    on: bool
+
+@router.post("/paper/autopilot")
+@friendly
+def set_autopilot(b: Switch):
+    with bookdb.db(True) as c: bookdb.put(c, "autopilot", b.on)
+    return {"on": b.on}
+
+@router.get("/autostart")
+def get_autostart(): return autostart.status()
+
+@router.post("/autostart")
+def set_autostart(b: Switch):
+    try: return autostart.turn(b.on)
+    except autostart.AutostartError as e: raise HTTPException(400, str(e))
+
+def _exit(): time.sleep(0.7); os._exit(0)
+
+@router.post("/quit")
+def quit_app():
+    """SETOCX can run without a window, so it needs a way to be stopped."""
+    threading.Thread(target=_exit, daemon=True).start(); return {"ok": True}
 
 @router.post("/paper/decisions")
 @friendly

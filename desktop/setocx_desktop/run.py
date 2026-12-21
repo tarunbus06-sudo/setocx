@@ -1,5 +1,5 @@
 """SETOCX local dashboard: starts the engine on 127.0.0.1 and opens the dashboard in your browser."""
-import json, os, socket, subprocess, threading, time, urllib.request, webbrowser
+import json, os, socket, subprocess, sys, threading, time, urllib.request, webbrowser
 import uvicorn
 from . import server, single
 
@@ -68,15 +68,16 @@ def refresh_loop():
             pass
         time.sleep(max(120, config.POLL_SECONDS))
 
-def main():
+def main(background=False):
     if not single.acquire("engine") or (not port_free(PORT) and already_running()):
         for _ in range(60):                                          # a second click while the first copy is still starting
             if already_running(): break
             time.sleep(1)
+        if background: return                                        # started with Windows while SETOCX is already open
         time.sleep(2 if not single.windows() else 0)                 # the first copy may be opening its window right now
         if not single.keep_one(): open_ui(f"http://127.0.0.1:{PORT}/")
         return
-    single.close_all()
+    if not background: single.close_all()
     port = PORT if port_free(PORT) else 0
     app = server.build_app()
     if port == 0:
@@ -86,9 +87,9 @@ def main():
     from . import vault; threading.Thread(target=vault.loop, daemon=True).start()      # the user's saved assets: own thread, own database
     from . import timemachine; threading.Thread(target=timemachine.loop, daemon=True).start()      # virtual trades on old dates: own thread, own database, once a week
     from . import paperbook; threading.Thread(target=paperbook.loop, daemon=True).start()      # paper account, forecasts and trade notes: own thread, own database
-    threading.Timer(1.5, lambda: open_ui(f"http://127.0.0.1:{port}/")).start()
+    if not background: threading.Timer(1.5, lambda: open_ui(f"http://127.0.0.1:{port}/")).start()
     print(f"SETOCX is running at http://127.0.0.1:{port}/  (close this window to stop it)")
     srv.run()
 
 if __name__ == "__main__":
-    main()
+    main("--background" in sys.argv[1:])

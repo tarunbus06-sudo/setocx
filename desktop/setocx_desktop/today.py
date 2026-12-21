@@ -5,7 +5,7 @@ import json, re, time, uuid
 import pandas as pd
 from datetime import datetime
 from tradebot import api, config, dq, learn, market, ranker
-from . import bookdb, council, forecast, memory, paperbook, review, timemachine, trust, vault
+from . import autostart, bookdb, council, forecast, memory, paperbook, review, timemachine, trust, vault
 from .paperbook import UK, BookError
 
 MIN_LEFT_S = 24 * 3600
@@ -129,6 +129,21 @@ def todo(cards, acct, waiting, now, d0):
     else: out.append({"text": f"Open SETOCX on {us_opens(now)}, when the US market opens, and leave it running", "go": None, "done": False})
     return out
 
+def auto_state(i, p):
+    """What Autopilot did with this idea."""
+    same = lambda t: (t["symbol"], t["direction"]) == (i["symbol"], i["direction"]); t = next((t for t in p["open"] if same(t)), None)
+    if t: return {"what": "open", "pct": t["mark"]}
+    if any(same(t) for t in p["waiting"]): return {"what": "waiting"}
+    return {"what": "near" if i["group"] == "near" else "left" if i["id"] in p["leftOut"] else "soon"}
+
+def report(p, tr, now):
+    """Autopilot's own report: [plain sentences]."""
+    n = lambda k, w: f"{k} {w}{'' if k == 1 else 's'}"; d = p["day"]; out = [f"{n(len(p['open']), 'virtual trade')} running" + (f", {len(p['waiting'])} starting at the next hourly price" if p["waiting"] else "")]
+    out.append(f"Last 24 hours: {n(d['opened'], 'trade')} opened, {d['finished']} finished" + (f" ({'+' if d['pnl'] >= 0 else '-'}£{abs(d['pnl']):,.2f})" if d["finished"] else "") + (f", {d['right']} of {n(d['forecasts'], 'forecast')} right" if d["forecasts"] else ""))
+    if tr and tr.get("trades"): out.append(f"Old dates: {tr['trades']:,} virtual trades replayed on {datetime.fromtimestamp(tr['builtAt'], UK).strftime('%d %b').lstrip('0')}. It repeats this every Sunday")
+    out.append("The US market is open" if market.us_status(now)["status"] == "open" else f"The US market opens on {us_opens(now)}. Coins trade all the time")
+    return out
+
 def overview(now=None):
     now = int(now or time.time()); paperbook.settle(now); bookdb.start(now); feed = review.apply_to_feed(api.feed()); d0 = int(datetime.fromtimestamp(now, UK).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     with vault.engine() as e, bookdb.db() as c:
@@ -151,7 +166,10 @@ def overview(now=None):
         m = forecast.models(now); leads = {}; fc = {s: {h: forecast.view(s, h, forecast.make(s, h, now, m, leads=leads)) for h in forecast.H} for s in dict.fromkeys([x["symbol"] for x in ideas + near + off] + config.STOCKS + config.CRYPTO)}
         w = why(e, now) if not ideas and not off else []; ov = vault.overview(now)
         mv = sorted([a for a in ov["assets"] if a["changePct"] is not None and abs(a["changePct"]) >= 1 and (a["state"] == "ok" or a["state"] == "closed" and a["asOf"] >= d0)], key=lambda a: -abs(a["changePct"]))
-        return {"generatedAt": now, "todo": todo(cards, acct, len(d["waiting"]), now, d0), "edge": paperbook.edge(e, now), "ready": [{k: r[k] for k in ("who", "ready", "text")} for r in paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)], "ideas": ideas, "near": near, "off": off, "empty": None if ideas else OFF_TEXT if off else empty_text(w, now), "forecasts": fc, "names": {s: config.NAMES.get(s, s) for s in fc},
+        on = bookdb.autopilot(c); p = paperbook.pilot(e, d, now); bot = d["books"]["bot"]
+        for x in cards: x["auto"] = auto_state(x, p) if on else None
+        ap = {"on": on, "report": report(p, tr, now), "open": p["open"], "waiting": p["waiting"], "autostart": autostart.status(), "account": {**{k: bot[k] for k in ("equity", "profit")}, "closed": len(bot["closed"]), "goal": trust.LOOKS["bot"][0][0]}} if on else None
+        return {"generatedAt": now, "autopilot": ap, "todo": None if on else todo(cards, acct, len(d["waiting"]), now, d0), "edge": paperbook.edge(e, now), "ready": [{k: r[k] for k in ("who", "ready", "text")} for r in paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)], "ideas": ideas, "near": near, "off": off, "empty": None if ideas else OFF_TEXT if off else empty_text(w, now), "forecasts": fc, "names": {s: config.NAMES.get(s, s) for s in fc},
                 "vault": {"saved": len(ov["assets"]), "movers": [{k: a[k] for k in ("symbol", "display", "name", "price", "changePct", "state")} for a in mv[:8]], "alerts": [a for a in ov["alerts"] if a["triggeredAt"] and a["triggeredAt"] >= d0]},
                 "account": {**{k: acct[k] for k in ("equity", "cash", "profit", "profitPct", "winRate")}, "open": len(acct["open"]), "waiting": len(d["waiting"]), "closed": len(acct["closed"]), "goal": paperbook.GOAL}, "skipReasons": SKIP_REASONS}
 

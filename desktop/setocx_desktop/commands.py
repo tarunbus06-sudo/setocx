@@ -224,7 +224,9 @@ def read_signals():
 
 def read_todo():
     from . import today
-    l = today.overview()["todo"]; a = [x["text"] for x in l if not x["done"]] or ["You are done for today"]; return say(". ".join(a) + ". I can't tell you what to buy or sell.")
+    o = today.overview(); l = o["todo"]
+    if o["autopilot"]: return say("Nothing. Autopilot trades with virtual money, learns and writes the notes by itself. " + ". ".join(o["autopilot"]["report"]) + ". I can't tell you what to buy or sell.")
+    a = [x["text"] for x in l if not x["done"]] or ["You are done for today"]; return say(". ".join(a) + ". I can't tell you what to buy or sell.")
 
 def read_training(event=None):
     from . import timemachine as tm

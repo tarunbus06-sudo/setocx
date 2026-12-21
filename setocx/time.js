@@ -5,7 +5,7 @@ const {S,V,render,toast}=SX.hook,{esc,card}=SX,{api,gain,gbp,side,head,foot,day}
 const M={d:null,err:'',at:0,q:null,a:null,ev:'',busy:false,qerr:''};
 const sx=x=>x==null?'<span class="mut">No prices</span>':`<span class="num">${x>0?'+':''}${x.toFixed(1)}%</span>`,p1=x=>x.toFixed(1)+'%',R=x=>x==null?'—':gain(x,r=>r.toFixed(2)+'R');
 const draw=()=>{if(S.route==='time')render()};
-async function load(){if(M.at==='busy')return;M.at='busy';try{M.d=await api('/training');M.err=''}catch(e){M.err=e.message||'No answer'}M.at=Date.now();draw();if(M.d&&M.d.ready&&!M.q&&!M.qerr)next()}
+async function load(){if(M.at==='busy')return;M.at='busy';try{M.d=await api('/training');M.err=''}catch(e){M.err=e.message||'No answer'}M.at=Date.now();draw();if(M.d&&M.d.ready&&!M.d.autopilot&&!M.q&&!M.qerr)next()}
 async function next(){if(M.busy)return;M.busy=true;const ev=M.ev;let q=null,er='';try{q=await api('/training/practice'+(ev?'?event='+encodeURIComponent(ev):''))}catch(e){er=e.message}M.busy=false;if(ev!==M.ev)return next();M.q=q;M.a=null;M.qerr=er;draw()}
 async function answer(act){if(M.busy||!M.q||M.a)return;M.busy=true;const ev=M.ev;try{M.a=await api('/training/practice/'+M.q.id,'POST',{action:act});if(M.d)M.d.practice=M.a.score;if(ev!==M.ev){M.busy=false;return next()}}catch(e){toast(e.message);M.busy=false;return next()}M.busy=false;draw()}
 
@@ -33,7 +33,7 @@ function lessons(d){const L=d.result.lessons,st=d.situations,ks=[...new Set(L.ce
 V.time=()=>{if(M.at!=='busy'&&Date.now()-(M.at||0)>(M.d&&M.d.ready?600000:20000))load();const d=M.d,t='Time machine',s='Virtual trades on old dates';
  if(!d)return head(t,s)+(M.err?`<section class="card"><p style="margin:0"><b>${esc(M.err)}</b></p></section>`:SX.empty('Loading…'));
  if(!d.ready)return head(t,s)+`<section class="card"><h3>${d.error?'The training stopped':'SETOCX is trading the old dates now'}</h3><p style="margin:6px 0 0">${d.error?esc(d.error):'It starts about a minute after you open SETOCX and takes a few minutes. This page updates by itself.'}</p></section>`;
- return head(t,s)+`<p class="tnote">${esc(d.headline)}</p><div class="stack">${practice(d)}<div class="grid g2"><div class="stack">${events(d.result)}</div><div class="stack">${lessons(d)}</div></div></div><p class="small mut" style="margin-top:24px">The replay uses the price rules only, because old news is not stored, so live ideas differ. These trades never count for "Ready for real money?".</p>${foot}`};
+ return head(t,s)+`<p class="tnote">${esc(d.headline)}${d.next?` It replays the old dates by itself every Sunday. Next: ${day(d.next)}.`:''}</p><div class="stack">${d.autopilot?'':practice(d)}<div class="grid g2"><div class="stack">${events(d.result)}</div><div class="stack">${lessons(d)}</div></div></div><p class="small mut" style="margin-top:24px">The replay uses the price rules only, because old news is not stored, so live ideas differ. These trades never count for "Ready for real money?".</p>${foot}`};
 Object.assign(SX.actions=SX.actions||{},{tmnext:()=>next(),tmans:t=>answer(t.dataset.v)});
 document.addEventListener('change',e=>{if(e.target.id==='tmev'){M.ev=e.target.value;M.q=M.a=null;M.qerr='';draw();next()}});
 setInterval(()=>{if(S.route==='time'&&M.d&&!M.d.ready)load()},20000);

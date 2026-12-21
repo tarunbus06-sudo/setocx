@@ -275,7 +275,8 @@ def headline(res):
 def overview(now=None):
     now = int(now or time.time()); res = result()
     with vault.engine() as e: sit = situation_now(e, now)
-    return {"generatedAt": now, "ready": bool(res), "running": state["running"], "error": state["error"], "result": res, "headline": headline(res) if res else None, "situations": SITUATIONS, "now": sit, "practice": score(), "lockFrom": LOCK}
+    with bookdb.db() as c: auto = bookdb.autopilot(c)
+    return {"generatedAt": now, "autopilot": auto, "next": learn.last_sunday(now) + learn.WEEK, "ready": bool(res), "running": state["running"], "error": state["error"], "result": res, "headline": headline(res) if res else None, "situations": SITUATIONS, "now": sit, "practice": score(), "lockFrom": LOCK}
 
 def due(now):
     r = result(); return not r or r["upTo"] < learn.last_sunday(now)

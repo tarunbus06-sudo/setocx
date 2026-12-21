@@ -38,6 +38,8 @@ def get(c, k, default=None):
 
 def put(c, k, v): c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, json.dumps(v)))
 
+def autopilot(c): return bool(get(c, "autopilot", True))
+
 def start(now=None):
     """When the paper account began: the first time SETOCX ran with it."""
     with db() as c: t = get(c, "start_at")

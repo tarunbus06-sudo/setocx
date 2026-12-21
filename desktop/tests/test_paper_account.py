@@ -427,6 +427,7 @@ def test_training_survives_a_broken_file(m, tm, monkeypatch):
 
 def test_today_says_what_to_do_next(m, built, monkeypatch):
     tm, _ = built; now = SUN; idea("i1", at=now - 3 * H)
+    with m.bookdb.db(True) as c: m.bookdb.put(c, "autopilot", False)
     from tradebot import api
     monkeypatch.setattr(api.time, "time", lambda: now); monkeypatch.setattr(m.today.time, "time", lambda: now)
     t = m.today.overview(now)["todo"]; assert t[0]["text"].startswith("Decide on 1 idea below") and "(0 of 5 today)" in t[1]["text"] and "Monday at 14:30" in t[-1]["text"]
@@ -434,3 +435,35 @@ def test_today_says_what_to_do_next(m, built, monkeypatch):
     m.today.decide("i1", "paper", now=now); t = m.today.overview(now)["todo"]; assert t[0]["done"] and "5 of 5" in t[0]["text"] and "1 paper trade: it closes" in t[1]["text"]
     for q in ("what should i do now", "so what should I do now?", "what's next?"): assert "can't tell you what to buy or sell" in m.commands.parse(q)["answer"]
     monkeypatch.setattr(tm, "result", lambda: 1 / 0); assert m.today.overview(now)["todo"]
+
+# ---------- autopilot ----------
+def test_autopilot_is_on_by_itself_and_reports(m, monkeypatch):
+    from tradebot import api
+    now = SUN; monkeypatch.setattr(api.time, "time", lambda: now); monkeypatch.setattr(m.today.time, "time", lambda: now); m.pb.bookdb.start(now - 3 * DAY)
+    put(bars(BTC, now - H - 1200, 60, price=lambda i: 102.0), now, "coinbase")
+    idea("a", at=now - 5 * H, filled=now - 4 * H); idea("b", sym="ETH-USD", at=now - 600)
+    idea("c", at=now - 2 * DAY, filled=now - 2 * DAY + H, closed=now - 5 * H, status="hit_target", r=1.8, ret=9.7, xp=110.0)
+    o = m.today.overview(now); a = o["autopilot"]
+    assert a["on"] and o["todo"] is None and [t["id"] for t in a["open"]] == ["a"] and [t["id"] for t in a["waiting"]] == ["b"]
+    assert a["account"]["goal"] == 200 and a["report"][0] == "1 virtual trade running, 1 starting at the next hourly price" and "1 trade opened, 1 finished (+\u00a3" in a["report"][1]
+    assert {x["symbol"]: x["auto"]["what"] for x in o["ideas"]}[BTC] == "open"
+    assert m.commands.parse("what should i do now")["answer"].startswith("Nothing. Autopilot")
+    with m.bookdb.db() as c: assert c.execute("SELECT COUNT(*) FROM decisions").fetchone()[0] == 0      # never writes into the person's own record
+    m.c.post("/api/paper/autopilot", json={"on": False}, headers={"Origin": "http://127.0.0.1"}); o = m.today.overview(now)
+    assert o["autopilot"] is None and o["todo"] and all(x["auto"] is None for x in o["ideas"])
+
+def test_autopilot_shows_an_idea_without_cash_as_left_out(m):
+    x = {"id": "z", "symbol": BTC, "direction": "long", "group": "ideas"}; p = {"open": [], "waiting": [], "leftOut": ["z"]}
+    assert m.today.auto_state(x, p) == {"what": "left"} and m.today.auto_state({**x, "id": "y"}, p) == {"what": "soon"} and m.today.auto_state({**x, "group": "near"}, p) == {"what": "near"}
+
+def test_autostart_is_off_until_asked_and_only_touches_its_own_shortcut(m, monkeypatch, tmp_path):
+    from setocx_desktop import autostart
+    d = tmp_path / "Startup"; d.mkdir(); (d / "other.lnk").write_text("x"); monkeypatch.setenv("SETOCX_STARTUP_DIR", str(d))
+    assert autostart.status() == {"supported": True, "on": False} and autostart.turn(True)["on"] and (d / "SETOCX.lnk").stat().st_size > 100
+    assert not autostart.turn(False)["on"] and (d / "other.lnk").exists() and not autostart.turn(False)["on"]
+
+def test_background_starts_again_after_an_error_but_gives_up(tmp_path):
+    import importlib.machinery, importlib.util, pathlib
+    f = str(pathlib.Path(__file__).resolve().parent.parent / "background.pyw"); l = importlib.machinery.SourceFileLoader("sx_bg", f); b = importlib.util.module_from_spec(importlib.util.spec_from_loader("sx_bg", l)); l.exec_module(b)
+    seen = []; codes = iter([1, 1, 0]); assert b.main(lambda c, **k: seen.append(c) or next(codes), lambda s: None) == 0 and len(seen) == 3 and seen[0][-1] == "--background"
+    n = []; assert b.main(lambda c, **k: n.append(1) or 1, lambda s: None) == 1 and len(n) == 5
