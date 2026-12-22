@@ -67,7 +67,7 @@ def ai_round():
 def refresh_loop():
     """Pulls fresh prices and news every few minutes and lets the rules look for ideas. The AI steps can take many minutes, so they run beside it, one round at a time."""
     from tradebot import config, db, ingest, learn
-    from . import health
+    from . import health, uptime
     while True:
         try:
             conn = db.connect(); ingest.run_ingest(conn)
@@ -76,7 +76,7 @@ def refresh_loop():
             if not _ai.locked(): threading.Thread(target=ai_round, daemon=True, name="ai-round").start()      # never makes prices or new ideas wait
             if conn.execute("SELECT 1 FROM source_health WHERE name='refresh'").fetchone(): db.ok(conn, "refresh"); conn.commit()      # an earlier failure is over
             from . import versus; versus.tick()              # NVIDIA's own verdict on the same ideas, recorded only (optional, own thread)
-            health.beat("update")
+            health.beat("update"); uptime.mark()
         except Exception as e:
             save_error(e)
         try:

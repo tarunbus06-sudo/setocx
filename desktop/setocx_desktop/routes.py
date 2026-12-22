@@ -244,8 +244,8 @@ def storage_settings(b: StorageBody, request: Request):
 
 @router.get("/api/selfcheck")
 def selfcheck():
-    from . import health
-    return health.status()
+    from . import health, uptime
+    return {**health.status(), "uptime": uptime.report()}
 
 @router.post("/api/storage/clean")
 def storage_clean(request: Request):
