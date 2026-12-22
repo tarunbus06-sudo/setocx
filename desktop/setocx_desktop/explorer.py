@@ -31,7 +31,7 @@ def judge(trades):
 def book(e, now):
     from . import paperbook as pb
     first = e.execute("SELECT MIN(created_at) FROM ideas WHERE strategy=?", (config.STRAT_EXPLORER,)).fetchone()[0]; start = first or now
-    tr = [{**t, "who": "explorer"} for t in pb.bot_trades(e, start, config.STRAT_EXPLORER)]; a = pb.account(tr, start, now, RISK, SHARE)
+    tr = [{**t, "who": "explorer"} for t in pb.bot_trades(e, start, config.STRAT_EXPLORER)]; a = pb.hourly(e, pb.account(tr, start, now, RISK, SHARE), start, now)
     done = [{"t": t["created_at"], "done": pb.known(t), "r": t["r"], "checks": t["checks"]} for t in tr if t["closed_at"] and t["r"] is not None]
     wait = e.execute("SELECT COUNT(*) FROM ideas WHERE strategy=? AND status='open' AND filled_at IS NULL AND expires_at>?", (config.STRAT_EXPLORER, now)).fetchone()[0]
     return {"start": first, "account": a, "equity": a["equity"], "profit": a["profit"], "winRate": a["winRate"], "drawdownPct": a["drawdownPct"], "open": len(a["open"]), "closed": len(a["closed"]), "waiting": wait, "checks": judge(done)}

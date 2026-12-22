@@ -40,10 +40,15 @@ def put(c, k, v): c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, json.
 
 def autopilot(c): return bool(get(c, "autopilot", True))
 
+SIZING = "paper-v2"          # the registered sizing rule. A new rule starts every account again (Amendment 10), so results under two rules are never mixed
+
 def start(now=None):
-    """When the paper account began: the first time SETOCX ran with it."""
-    with db() as c: t = get(c, "start_at")
-    if t is None:
+    """When the paper accounts began: the first time SETOCX ran with this sizing rule. Earlier starts are kept in the "past_starts" list."""
+    with db() as c: t, v = get(c, "start_at"), get(c, "sizing")
+    if t is None or v != SIZING:
         with db(True) as c:
-            t = get(c, "start_at") or int(now or time.time()); put(c, "start_at", t)
+            t, v = get(c, "start_at"), get(c, "sizing")
+            if t is None or v != SIZING:
+                if t is not None: put(c, "past_starts", get(c, "past_starts", []) + [{"start": t, "sizing": v or "paper-v1"}])
+                t = int(now or time.time()); put(c, "start_at", t); put(c, "sizing", SIZING)
     return t

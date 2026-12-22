@@ -191,3 +191,17 @@ simulator, costs and data checks are those of the bot. One open trade per asset 
 
 **What it tests.** Three checks: news agrees (score 0.05 or more the same way), strong signal (20 or more), low costs (at most 0.15R). Finished trades that passed a check are compared with those that failed it, after 100, 200, 400 and 800 trades with at least 30
 trades on 20 different days on each side. A check *helps* or *hurts* if the difference in average R has p below 0.05 / (3 checks x 2 directions x 4 looks) = 0.0021, resampling whole days. The first verdict is final. It is information: changing the bot needs a new amendment and its own test.
+
+## Amendment 10: smaller trades, a new start for the paper accounts, and hourly drops (2026-12-22, written with 0 finished trades of the bot at the last check, 2026-12-21)
+
+Approved by TARUN on 2026-12-22. Nothing in the engine changes: the ideas, the 200-trade test, the stop rule and the weekly training are as registered. The 200-trade test counts ideas in R, not pounds.
+
+**Sizing (paper-v2).** All five accounts (you, the bot and its three variants) now risk 0.25% of the account per trade (was 0.5%), with at most 10% of it in one trade (was 25%). Reason: 9 open trades had used all of the bot's cash, so new ideas were left
+out. The open profit and loss was visible when this was chosen, but no trade had finished.
+
+**New start.** These accounts, and the SPY line, start again with £10,000 when this version first runs. The money check's 8 weeks, the switch-off and the rules from trades count from then. Trades from before stay stored but are in no account.
+The old start time is kept. Explorer and the time machine keep their own sizing, and Explorer keeps its start.
+
+**Hourly drops.** Point 3 of the ready check (biggest drop at most 10%) is measured at every hourly close, open trades included, and no longer only when a trade closes. This can only make the check stricter.
+
+**A known effect.** With half the risk per trade, the same losing streak costs half as much of the account, so the 10% limit is easier to keep unless more trades are open together. The limit is left as registered.

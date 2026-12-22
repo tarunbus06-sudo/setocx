@@ -55,9 +55,9 @@ def ready(who, acct, start, now, spy, known):
     """acct = paperbook.account(...), spy = paperbook.spy(...) (its "line" is daily), known(trade) = when its result could be known."""
     looks, pmax = LOOKS[who]; done = acct["closed"]; n = len(done); rs = [t["r"] for t in done]; ts = [x["t"] for x in spy["line"]]
     held = lambda t: spy["line"][max(0, bisect.bisect_right(ts, t - config.BAR_SECONDS) - 1)]["c"]      # SPY's value at t, in the same pounds: only bars that had already ended
-    green, passed, why, last, todo, opened = False, None, None, None, list(looks), set(); eq = peak = acct["line"][0]["c"]; drop = 0.0
+    green, passed, why, last, todo, opened = False, None, None, None, list(looks), set(); eq = peak = acct["line"][0]["c"]; drop = 0.0; drops = acct.get("drops") or []; when = [d[0] for d in drops]
     for m, t in enumerate(done, 1):
-        eq += t["pnl"]; peak = max(peak, eq); drop = min(drop, (eq / peak - 1) * 100); at = known(t); opened.add(t["filled_at"] // 86400)
+        eq += t["pnl"]; peak = max(peak, eq); drop = min(drop, (eq / peak - 1) * 100); at = known(t); h = bisect.bisect_right(when, at); drop = min(drop, drops[h - 1][1] if h else 0.0); opened.add(t["filled_at"] // 86400)
         if todo and m >= todo[0] and at - start >= WEEKS * 7 * 86400 and len(opened) >= MIN_DAYS:                # a look waits for 8 weeks and 20 days, then looks at everything so far
             todo = [x for x in todo if x > m]; p = learn_ml.mean_gt0_p([{"t": x["filled_at"], "r": x["r"]} for x in done[:m]], seed=9000 + m)
             green = _avg(rs[:m]) > 0 and p < pmax and eq > held(at) and drop >= MAX_DROP and _without_best(rs[:m]) > 0

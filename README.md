@@ -87,6 +87,10 @@ Copyright (c) 2026 the repository owner. All rights reserved. You may download a
 - `desktop/`: the local app on http://127.0.0.1:8765. See [its README](desktop/README.md).
 - `setocx/`: the dashboard pages. `tools/`: scripts for long studies.
 - Tests: run `python -m pytest -q` in `tradebot`, and `python -m pytest -q tests` in `desktop` with `PYTHONPATH=.;../tradebot`.
+- Tests also run on Windows at GitHub for every change (`.github/workflows/tests.yml`). The screen tests need `desktop/requirements-dev.txt` and Edge or Chrome, and are skipped without them.
+- `requirements-lock.txt` holds the exact package versions SETOCX is tested with. `setup.bat` installs those.
+- **Self-check:** SETOCX says so on every page, and in one Windows message, when prices, virtual trades or backups stop. It can't warn you while it is closed.
+- **Backups:** made every day on this PC. Choose a second folder in Settings under Storage, for example a USB stick. Once a week SETOCX checks that the newest copies can be read back. API keys are never in them.
 
 ## Ask SETOCX and the AI council (optional)
 

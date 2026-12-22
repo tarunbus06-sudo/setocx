@@ -3,7 +3,7 @@ import json, re, threading, time, traceback
 from datetime import datetime, timedelta, timezone
 import requests
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from . import analysis, deep, keystore, nim, paths, review, store, versus
 
 router = APIRouter()
@@ -224,6 +224,7 @@ def bt_status():
 class StorageBody(BaseModel):
     auto: bool | None = None
     capMB: int | None = None
+    copyTo: str | None = Field(None, max_length=300)
 
 @router.get("/api/storage")
 def storage_usage():
@@ -235,7 +236,16 @@ def storage_settings(b: StorageBody, request: Request):
     guard(request)
     from . import storage
     c = store.conn(); storage.set_settings(c, b.auto, b.capMB)
+    if b.copyTo is not None:
+        try: storage.set_copy_folder(c, b.copyTo)
+        except ValueError as e: raise HTTPException(400, str(e))
+        storage.back_up(); storage.second_copy(c); storage.restore_test(c, force=True)
     return storage.usage(c)
+
+@router.get("/api/selfcheck")
+def selfcheck():
+    from . import health
+    return health.status()
 
 @router.post("/api/storage/clean")
 def storage_clean(request: Request):

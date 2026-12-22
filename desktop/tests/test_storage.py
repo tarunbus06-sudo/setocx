@@ -53,9 +53,9 @@ def test_the_paper_accounts_and_the_vault_are_copied_every_day(st):
     c, home, storage, db, moved = st; day = 86400; now = 1_766_300_000
     for n in ("paper.db", "vault.db"):
         x = sqlite3.connect(home / n); x.execute("CREATE TABLE IF NOT EXISTS probe(v)"); x.execute("INSERT INTO probe VALUES(1)"); x.commit(); x.close()
-    assert len(storage.back_up(now)) == 2 and storage.back_up(now + 60) == []
+    assert len(storage.back_up(now)) == 3 and storage.back_up(now + 60) == []
     s = home / "snapshots"; (s / "tradebot-20251221.db").write_bytes(b"weekly")
     for i in range(1, 10): storage.back_up(now + i * day)
     for n in ("paper", "vault"):
         l = sorted(s.glob(f"{n}-*.db")); assert len(l) == 7 and sqlite3.connect(l[-1]).execute("SELECT v FROM probe").fetchall() == [(1,)]
-    assert (s / "tradebot-20251221.db").exists() and not list(s.glob("*.tmp"))
+    assert len(list(s.glob("setocx-*.db"))) == 3 and (s / "tradebot-20251221.db").exists() and not list(s.glob("*.tmp"))

@@ -1,12 +1,12 @@
 """Disk use, automatic clean-up and the storage limit. Anything removed goes to the Windows Recycle Bin, never straight to deletion.
 Never touched: setocx.db (ideas, paper results, settings) and the API keys. The history file backtest_v2.db is only moved when the limit is exceeded."""
-import ctypes, json, os, pathlib, shutil, sqlite3, subprocess, sys, time
+import ctypes, json, os, pathlib, shutil, sqlite3, subprocess, sys, tempfile, time
 from . import paths, store
 
 DEFAULTS = {"storage_auto": True, "storage_cap_mb": 2000}
 MAIN, HISTORY, TEMP = "setocx.db", "backtest_v2.db", "backtest.db"
 KEEP_REPORT_DAYS, KEEP_BACKUP_DAYS = 30, 2
-OWN, OWN_KEPT = ("paper.db", "vault.db"), 7          # the paper accounts and the Vault: one copy a day, the last 7 kept
+OWN = {"paper.db": 7, "vault.db": 7, "setocx.db": 3}          # one copy a day, and how many are kept
 
 def settings(c):
     return {"auto": store.get_setting(c, "storage_auto", True), "capMB": store.get_setting(c, "storage_cap_mb", 2000)}
@@ -80,7 +80,7 @@ def usage(c):
     d = paths.data_dir(); b = backup_dir(); mb = lambda n: round(n / 1048576, 1)
     parts = {"app": size(d / MAIN), "history": size(d / HISTORY), "temporary": size(d / TEMP), "reports": size(d / "reports"), "backups": size(b) + size(d / "snapshots")}
     return {"parts": {k: mb(v) for k, v in parts.items()}, "totalMB": mb(sum(parts.values())), "freeGB": round(shutil.disk_usage(d).free / 1073741824, 1),
-            "busy": busy(), "settings": settings(c), "lastClean": store.get_setting(c, "storage_last_clean", None)}
+            "busy": busy(), "settings": settings(c), "backup": backup_state(c), "lastClean": store.get_setting(c, "storage_last_clean", None)}
 
 def compress_history(c):
     """Windows file compression: the history stays readable by the backtest but takes less space."""
@@ -106,25 +106,84 @@ def clean(c, now=None):
     if moved: store.set_setting(c, "storage_last_clean", out)
     return out
 
+def _copy(src, out):
+    """A whole copy or none: made under another name, then renamed."""
+    tmp = out.with_suffix(".tmp"); tmp.unlink(missing_ok=True); a, b = sqlite3.connect(src, timeout=30), sqlite3.connect(tmp)
+    try: a.backup(b)
+    finally: a.close(); b.close()
+    tmp.replace(out)
+
 def back_up(now=None):
-    """Daily copies of the paper accounts and the Vault in the snapshots folder (the engine copies setocx.db there every week). Returns the copies made."""
+    """Daily copies of every database that can't be downloaded again, in the snapshots folder. Returns the copies made."""
     d = paths.data_dir(); s = d / "snapshots"; day = time.strftime("%Y%m%d", time.gmtime(now or time.time())); made = []
-    for name in OWN:
+    for name, keep in OWN.items():
         src, stem = d / name, name[:-3]; out = s / f"{stem}-{day}.db"
         if not src.exists() or out.exists(): continue
-        s.mkdir(exist_ok=True); tmp = out.with_suffix(".tmp"); tmp.unlink(missing_ok=True)
-        a, b = sqlite3.connect(src, timeout=30), sqlite3.connect(tmp)
-        try: a.backup(b)
-        finally: a.close(); b.close()
-        tmp.replace(out); made.append(out.name)                      # a half-made copy never looks like a finished one
-        for old in sorted(s.glob(f"{stem}-????????.db"))[:-OWN_KEPT]: old.unlink()
+        s.mkdir(exist_ok=True); _copy(src, out); made.append(out.name)
+        for old in sorted(s.glob(f"{stem}-????????.db"))[:-keep]: old.unlink()
     return made
+
+def newest(folder):
+    """{database: its newest daily copy in this folder}"""
+    return {n: l[-1] for n in OWN if (l := sorted(folder.glob(f"{n[:-3]}-????????.db")))}
+
+def set_copy_folder(c, text):
+    """Where the second copy goes: a folder on another drive, a USB stick or a synced folder. Empty = no second copy."""
+    text = (text or "").strip().strip('"')
+    if text:
+        p = pathlib.Path(text)
+        if not p.is_absolute() or not p.is_dir(): raise ValueError("That folder does not exist. Paste its full path, for example E:\\Backup.")
+        if p.resolve().is_relative_to(paths.data_dir().resolve()): raise ValueError("Choose a folder outside SETOCX's own data folder.")
+    store.set_setting(c, "backup_folder", text); store.set_setting(c, "backup_copy_error", "")
+
+def second_copy(c):
+    """Copies the newest backup of each database to the chosen folder, in SETOCX-backup, and keeps as many there."""
+    folder = store.get_setting(c, "backup_folder", "")
+    if not folder: return []
+    made = []
+    try:
+        if not pathlib.Path(folder).is_dir(): raise OSError("the folder is not there (is the drive connected?)")
+        t = pathlib.Path(folder) / "SETOCX-backup"; t.mkdir(exist_ok=True)
+        for name, src in newest(paths.data_dir() / "snapshots").items():
+            out = t / src.name
+            if not out.exists(): shutil.copyfile(src, out.with_suffix(".tmp")); out.with_suffix(".tmp").replace(out); made.append(out.name)
+            for old in sorted(t.glob(f"{name[:-3]}-????????.db"))[:-OWN[name]]: old.unlink()
+        err = ""
+    except OSError as e: err = str(e.strerror or e)[:150]
+    if err != store.get_setting(c, "backup_copy_error", ""): store.set_setting(c, "backup_copy_error", err)
+    return made
+
+def restore_test(c, now=None, force=False):
+    """Once a week: puts the newest copies back into a temporary folder, as a real restore would, and reads every table. Nothing live is touched."""
+    now = int(now or time.time()); last = store.get_setting(c, "restore_test", None)
+    if last and not force and now - last["at"] < 7 * 86400: return last
+    folder = store.get_setting(c, "backup_folder", ""); t = pathlib.Path(folder) / "SETOCX-backup" if folder else None
+    use = newest(t) if t and t.is_dir() else {}; use = use or newest(paths.data_dir() / "snapshots")
+    if not use: return None
+    err, rows = "", 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, src in use.items():
+            try:
+                f = pathlib.Path(tmp) / name; shutil.copyfile(src, f); x = sqlite3.connect(f)
+                try:
+                    if (r := x.execute("PRAGMA integrity_check").fetchone()[0]) != "ok": raise sqlite3.DatabaseError(r)
+                    tables = [q[0] for q in x.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+                    if not tables: raise sqlite3.DatabaseError("it is empty")
+                    rows += sum(x.execute(f'SELECT COUNT(*) FROM "{q}"').fetchone()[0] for q in tables)
+                finally: x.close()
+            except (OSError, sqlite3.Error) as e: err = err or f"{src.name}: {e}"[:150]
+    out = {"at": now, "ok": not err, "error": err, "rows": rows, "files": sorted(p.name for p in use.values())}
+    store.set_setting(c, "restore_test", out); return out
+
+def backup_state(c, now=None):
+    l = newest(paths.data_dir() / "snapshots"); r = store.get_setting(c, "restore_test", None)
+    return {"last": min((p.stat().st_mtime for p in l.values()), default=None), "folder": store.get_setting(c, "backup_folder", ""), "copyError": store.get_setting(c, "backup_copy_error", ""), "restoreTest": r, "restoreError": (r or {}).get("error", "")}
 
 def tick():
     """Called from the refresh loop."""
     try: back_up()
-    except (OSError, sqlite3.Error): pass                            # a full disk must not stop the clean-up that frees it
-    c = store.conn()
+    except (OSError, sqlite3.Error): pass                            # a full disk must not stop the clean-up that frees it. health.py says when copies are missing
+    c = store.conn(); second_copy(c); restore_test(c)
     if busy(): return "busy"
     compress_history(c)
     if not settings(c)["auto"]: return "off"

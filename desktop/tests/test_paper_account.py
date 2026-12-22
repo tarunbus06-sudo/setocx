@@ -29,21 +29,21 @@ def idea(i, sym=BTC, strategy="champion", d="long", entry=100.0, stop=95.0, targ
 T = lambda i, f, c, ret, **k: {"id": i, "who": "bot", "symbol": BTC, "asset_class": "crypto", "direction": "long", "fill": 100.0, "stop": 95.0, "target": 110.0, "filled_at": f, "closed_at": c, "ret": ret, "r": ret and ret / 5, "status": "hit_stop" if ret and ret < 0 else "hit_target", "mark": None, "tags": {}, **k}
 
 # ---------- money ----------
-def test_stake_risks_half_a_percent_and_never_more_than_a_quarter(m):
+def test_stake_risks_a_quarter_percent_and_never_more_than_a_tenth(m):
     s = m.pb.risk_share(100, 95, "crypto"); assert s == pytest.approx(.05 + .003 + .0005)
-    assert m.pb.stake(10000, 10000, s) * s == pytest.approx(50, abs=.01)
-    assert m.pb.stake(10000, 10000, .001) == 2500 and m.pb.stake(10000, 300, .001) == 300 and m.pb.stake(10000, -5, .01) == 0
+    assert m.pb.stake(10000, 10000, s) * s == pytest.approx(25, abs=.01)
+    assert m.pb.stake(10000, 10000, .001) == 1000 and m.pb.stake(10000, 300, .001) == 300 and m.pb.stake(10000, -5, .01) == 0
 
 def test_account_replays_in_order_and_adds_up(m):
     a = m.pb.account([T("b", 200, 300, -5.35), T("a", 100, 250, 9.7)], 50, 400)
-    assert [t["id"] for t in a["closed"]] == ["a", "b"] and a["equity"] == pytest.approx(10000 + sum(t["pnl"] for t in a["closed"]), abs=.01) and a["closed"][1]["pnl"] == pytest.approx(-50, abs=.6)
+    assert [t["id"] for t in a["closed"]] == ["a", "b"] and a["equity"] == pytest.approx(10000 + sum(t["pnl"] for t in a["closed"]), abs=.01) and a["closed"][1]["pnl"] == pytest.approx(-25, abs=.3)
     assert a["winRate"] == .5 and a["best"]["id"] == "a" and a["worst"]["id"] == "b" and a["drawdownPct"] < 0
     ts = [x["t"] for x in a["line"]]; assert ts == sorted(set(ts))                                  # the chart needs rising, unique times
     o = m.pb.account([T("x", 100, None, None, mark=2.0)], 50, 400); assert o["open"][0]["pnl"] > 0 and o["equity"] > 10000 and o["cash"] < 10000
 
 def test_no_free_cash_means_left_out_not_borrowed(m):
-    a = m.pb.account([T(str(i), 100 + i, None, None, stop=99.9, mark=0.0) for i in range(8)], 50, 400)
-    assert len(a["open"]) == 4 and len(a["leftOut"]) == 4 and a["cash"] >= 0
+    a = m.pb.account([T(str(i), 100 + i, None, None, stop=99.9, mark=0.0) for i in range(14)], 50, 400)
+    assert len(a["open"]) == 10 and len(a["leftOut"]) == 4 and a["cash"] >= 0
 
 # ---------- a paper trade from click to result ----------
 def flow(m, monkeypatch, path, now=SUN):
@@ -57,7 +57,7 @@ def flow(m, monkeypatch, path, now=SUN):
 def test_paper_trade_uses_the_next_real_price_and_stops_by_itself(m, monkeypatch):
     i, t0 = flow(m, monkeypatch, [(102, 103, 101, 102), (102, 102.5, 96, 97), (97, 98, 96, 97)]); o = m.pb.overview(t0 + 4 * H); t = o["closed"][0]
     assert t["fill"] == 102 and t["filled_at"] == t0 and t["stop"] == 97 and t["target"] == 112 and t["status"] == "hit_stop" and t["ret"] < -100 * 5 / 102          # worse than the plain 5 points: costs and slippage
-    assert o["books"][0]["trades"] == 1 and o["books"][0]["profit"] == pytest.approx(-50, abs=1.5) and "hit the stop" in t["lesson"].lower()
+    assert o["books"][0]["trades"] == 1 and o["books"][0]["profit"] == pytest.approx(-25, abs=.8) and "hit the stop" in t["lesson"].lower()
     with pytest.raises(m.pb.BookError): m.pb.undo(i)                                                  # a result can't be taken back
     put([(BTC, "1h", t0 + H, 500, 500, 500, 500, 5.0, "coinbase")], t0, "coinbase"); assert m.pb.overview(t0 + 9 * H)["closed"][0]["ret"] == t["ret"]               # frozen
 
@@ -103,7 +103,7 @@ def test_a_started_trade_cannot_be_cancelled_before_its_price_arrives(m, monkeyp
 
 def test_money_from_a_trade_is_free_only_when_its_hour_is_over(m):
     a = m.pb.account([T("a", 0, 5 * H, 9.7, stop=99.99), T("b", 5 * H, None, None, stop=99.99, mark=0.0), T("c", 6 * H, None, None, stop=99.99, mark=0.0)], 0, 9 * H); s = {t["id"]: t["stake"] for t in a["open"]}
-    assert s["b"] == 2500 and s["c"] > 2500
+    assert s["b"] == 1000 and s["c"] > 1000
 
 # ---------- Today ----------
 def test_empty_list_says_why(m, monkeypatch):
@@ -113,7 +113,7 @@ def test_empty_list_says_why(m, monkeypatch):
 
 def test_today_card_numbers(m, monkeypatch):
     from tradebot import api; monkeypatch.setattr(api.time, "time", lambda: SUN); put(bars(BTC, SUN - H - 1200, 60, price=lambda i: 200.0), SUN, "coinbase"); idea("i1", at=SUN - 3 * H)
-    x = m.today.overview(SUN)["ideas"][0]; c = x["card"]; assert (c["entry"], c["stop"], c["target"]) == (200, 195, 210) and c["risk"] == pytest.approx(50, abs=.01) and x["why"] == "The short-term trend is up."
+    x = m.today.overview(SUN)["ideas"][0]; c = x["card"]; assert (c["entry"], c["stop"], c["target"]) == (200, 195, 210) and c["risk"] == pytest.approx(25, abs=.01) and x["why"] == "The short-term trend is up."
     assert x["opinions"]["council"] == "Not asked yet" and x["opinions"]["agree"] is None and x["canTrade"]
 
 def test_plain_english(m):
@@ -298,7 +298,7 @@ def test_each_point_can_stop_it(m):
     assert not rec(m, GOOD[:60], spy=5000)["ready"]                                                  # holding SPY did better
     assert not rec(m, GOOD[:60], per=3)["ready"]                                                     # 20 days is not 8 weeks
     assert not rec(m, [-0.2] * 57 + [9, 9, 9], per=1)["ready"]                                       # three lucky trades
-    assert not rec(m, [-1.0] * 30 + [3.0] * 30)["ready"]                                             # a drop of more than 10%
+    assert not rec(m, [-1.0] * 50 + [4.0] * 50)["ready"]                                             # a drop of more than 10%
     assert not rec(m, [1, -1] * 30)["ready"]
 
 def test_green_goes_away_when_results_turn(m):

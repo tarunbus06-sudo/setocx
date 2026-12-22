@@ -1,4 +1,4 @@
-"""The £10,000 paper account and its scoreboard (paper-v1). today.py builds the Today screen on top of it.
+"""The £10,000 paper account and its scoreboard (paper-v2). today.py builds the Today screen on top of it.
 
 - Every trade uses the engine's own simulator (tradebot.paper): filled at the next hourly open, stop and target keep their distance from the fill, gaps and ties count against the
   trade, and costs and slippage are charged.
@@ -6,14 +6,14 @@
 - Money in pounds is stake x percentage result. Currency moves and a broker's exchange fee are not included (the page says so).
 Virtual money only: no broker, no orders."""
 import json, threading, time, uuid
-import pandas as pd
+import numpy as np, pandas as pd
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from tradebot import api, config, db as edb, learn, market, paper
-from . import bookdb, council, explorer, forecast, memory, review, trust, vault
+from . import bookdb, council, explorer, forecast, health, memory, review, trust, vault
 
-VERSION = "paper-v1"
-START, RISK, MAX_SHARE, MIN_STAKE = 10000.0, 0.005, 0.25, 50.0      # £; 0.5% of the account at risk per trade; at most a quarter of the account in one trade
+VERSION = bookdb.SIZING
+START, RISK, MAX_SHARE, MIN_STAKE = 10000.0, 0.0025, 0.10, 50.0      # £; 0.25% of the account at risk per trade; at most a tenth of the account in one trade
 GOAL = 50                                                           # finished paper trades before the person should think about real money
 UK = ZoneInfo("Europe/London")
 BOOKS = (("you", "You"), ("bot", "Bot"), ("opus", "Opus-confirmed"), ("council", "Council agreed"), ("memory", "Bot + memory"))
@@ -56,6 +56,27 @@ def account(trades, start, now, risk=RISK, most=MAX_SHARE):
     w = [x for x in done if x["pnl"] > 0]; by = sorted(done, key=lambda x: x["pnl"])
     return {"equity": round(eq, 2), "cash": round(cash, 2), "profit": round(eq - START, 2), "profitPct": round((eq / START - 1) * 100, 2), "open": op, "closed": done, "leftOut": left_out,
             "winRate": round(len(w) / len(done), 3) if done else None, "best": by[-1] if done else None, "worst": by[0] if done else None, "drawdownPct": round(dd * 100, 2), "line": line}
+
+def hourly(e, a, start, now):
+    """Adds the account's biggest drop measured at every hourly close, open trades included. Measured only when trades close, a deep dip that recovers would never show.
+    "drops" = [(time, biggest drop so far in %)], for the money check's looks."""
+    trades = a["closed"] + a["open"]
+    if not trades: return {**a, "drops": []}
+    b = config.BAR_SECONDS; px = {}
+    for s in {t["symbol"] for t in trades}:
+        r = e.execute("SELECT ts, close FROM candles WHERE symbol=? AND timeframe=? AND source!='synthetic' AND ts>=? AND ts+?<=? ORDER BY ts", (s, config.TIMEFRAME, start - 7 * 86400, b, now)).fetchall()
+        px[s] = (np.array([x["ts"] + b for x in r], dtype=float), np.array([x["close"] for x in r], dtype=float))
+    ends = np.unique(np.concatenate([p[0] for p in px.values()])); ends = ends[ends >= start]
+    if not len(ends): return {**a, "drops": []}
+    eq = np.full(len(ends), START)
+    for t in trades:
+        done = known(t) if t["closed_at"] else np.inf; run = (ends > t["filled_at"]) & (ends < done); at, close = px[t["symbol"]]
+        if t["closed_at"]: eq[ends >= done] += t["pnl"]
+        i = np.searchsorted(at, ends[run], side="right") - 1; ok = i >= 0
+        p = np.where(ok, close[np.maximum(i, 0)], t["fill"]) if len(at) else np.full(int(run.sum()), t["fill"])      # no price yet: worth what it cost
+        eq[run] += t["stake"] * mark(t, p) / 100
+    low = np.minimum.accumulate(eq / np.maximum.accumulate(np.maximum(eq, START)) - 1) * 100
+    return {**a, "drawdownPct": round(min(a["drawdownPct"], float(low[-1])), 2), "drops": list(zip(ends.tolist(), low.tolist()))}
 
 def spy(e, start, now):
     """Buy and hold: £10,000 of SPY at the first hourly open after the start, shown as if sold now (costs on both sides, no dividends)."""
@@ -258,10 +279,10 @@ def learning(e, now):
 
 def collect(e, c, now):
     """Everything both screens and the notes are built from."""
-    start = bookdb.start(now); got, wait, skips = user_trades(e, c); bot = bot_trades(e, start); rl = rules(e, c, start); sg = signals(e, start); op = review.opus_confirmed_ids(e); ag = council_agreed(e, bot)
+    start = bookdb.start(now); got, wait, skips = user_trades(e, c); got, wait = ([t for t in l if t["created_at"] >= start] for l in (got, wait)); bot = bot_trades(e, start); rl = rules(e, c, start); sg = signals(e, start); op = review.opus_confirmed_ids(e); ag = council_agreed(e, bot)
     avoid = lambda t: any(r["side"] == "avoid" for r in memory.matching(memory.active_at(rl, t["created_at"]), t["tags"]))
     sel = {"you": got, "bot": bot, "opus": [t for t in bot if t["id"] in op], "council": [t for t in bot if t["id"] in ag], "memory": [t for t in bot if not avoid(t) and not trust.is_off(sg, trust.kind(t), t["created_at"])]}
-    return {"start": start, "books": {k: account(v, start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "signals": sg, "real": real_trades(c), "explorer": explorer.book(e, now)}
+    return {"start": start, "books": {k: hourly(e, account(v, start, now), start, now) for k, v in sel.items()}, "waiting": [t for t in wait if not t["never"]], "missed": [t for t in wait if t["never"]], "skips": skips, "rules": rl, "signals": sg, "real": real_trades(c), "explorer": explorer.book(e, now)}
 
 def pilot(e, d, now):
     """What the bot's account did by itself: running and waiting trades, and the last 24 hours."""
@@ -308,7 +329,7 @@ def tick(now=None):
         for name, f in (("paper trades", settle), ("forecasts", forecast.tick), ("notes", tradenotes.sync)):
             try: f(now)
             except Exception as x: err.append(f"{name}: " + keystore.redact(f"{type(x).__name__}: {x}")[:160])
-        last_error["text"] = "; ".join(err)
+        last_error["text"] = "; ".join(err); health.beat("trades")
         if err: print("Paper account:", last_error["text"])
     finally: _tick.release()
 

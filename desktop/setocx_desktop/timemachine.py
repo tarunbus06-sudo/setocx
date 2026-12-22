@@ -10,6 +10,7 @@ from . import bookdb, paths, trust, vault
 
 def _ts(s): return int(datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
 DAY = 86400
+OLD_RISK, OLD_SHARE = 0.005, 0.25                    # sizing registered for the replay (Amendment 8). Amendment 10 changed only the live paper accounts
 LOCK, TEST_END = _ts("2024-07-01"), _ts("2026-12-19")
 PICK_N, PICK_DAYS, PICK_P, TEST_N, TEST_DAYS, LATE = 100, 40, 0.05, 50, 20, 30
 SITUATIONS = {"calm-rise": "Calm rise", "rough-rise": "Rough rise", "calm-fall": "Calm fall", "rough-fall": "Rough fall"}
@@ -151,7 +152,7 @@ def events(trades, bars):
     from . import paperbook
     out = []
     for k, name, a, b, text in EVENTS:
-        t0, t1 = _ts(a), _ts(b) + DAY; l = [x for x in trades if t0 <= x["t"] < t1]; r = paperbook.account([_book(x) for x in l], t0, t1); by = {}
+        t0, t1 = _ts(a), _ts(b) + DAY; l = [x for x in trades if t0 <= x["t"] < t1]; r = paperbook.account([_book(x) for x in l], t0, t1, OLD_RISK, OLD_SHARE); by = {}
         for x in r["closed"]: by.setdefault(trust.KINDS[trust.kind(x)], []).append(x["pnl"])
         best = sorted(((sum(v), n) for n, v in by.items()), reverse=True)
         out.append({"key": k, "name": name, "from": a, "to": b, "text": text, "trades": len(r["closed"]), "leftOut": len(r["leftOut"]), "profit": r["profit"], "profitPct": r["profitPct"], "winRate": r["winRate"], "drawdownPct": r["drawdownPct"], "avgR": _r(_avg(r["closed"])),

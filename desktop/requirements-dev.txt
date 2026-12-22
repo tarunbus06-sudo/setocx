@@ -1,0 +1,2 @@
+-r requirements.txt
+playwright>=1.50   # only for tests/test_screens.py; SETOCX itself does not need it

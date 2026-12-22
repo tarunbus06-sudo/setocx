@@ -8,6 +8,7 @@ echo  Paper-only research dashboard. It cannot place trades and it is not financ
 echo.
 if not exist "%~dp0desktop\requirements.txt" goto notextracted
 if not exist "%~dp0tradebot\requirements.txt" goto notextracted
+if not exist "%~dp0requirements-lock.txt" goto notextracted
 if not defined SETOCX_VENV set "SETOCX_VENV=%LOCALAPPDATA%\SETOCX\venv"
 
 echo [1/4] Looking for Python 3.12 or 3.13...
@@ -29,7 +30,7 @@ if exist "%SETOCX_VENV%\Scripts\python.exe" goto havevenv
 :havevenv
 
 echo [3/4] Installing what SETOCX needs (several hundred MB, a few minutes)...
-"%SETOCX_VENV%\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r "%~dp0desktop\requirements.txt" || goto nopip
+"%SETOCX_VENV%\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r "%~dp0desktop\requirements.txt" -c "%~dp0requirements-lock.txt" || goto nopip
 del "%SETOCX_VENV%\setup-incomplete"
 
 echo [4/4] Creating the SETOCX shortcut on your desktop...

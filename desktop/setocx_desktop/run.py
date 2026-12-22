@@ -67,6 +67,7 @@ def ai_round():
 def refresh_loop():
     """Pulls fresh prices and news every few minutes and lets the rules look for ideas. The AI steps can take many minutes, so they run beside it, one round at a time."""
     from tradebot import config, db, ingest, learn
+    from . import health
     while True:
         try:
             conn = db.connect(); ingest.run_ingest(conn)
@@ -75,6 +76,7 @@ def refresh_loop():
             if not _ai.locked(): threading.Thread(target=ai_round, daemon=True, name="ai-round").start()      # never makes prices or new ideas wait
             if conn.execute("SELECT 1 FROM source_health WHERE name='refresh'").fetchone(): db.ok(conn, "refresh"); conn.commit()      # an earlier failure is over
             from . import versus; versus.tick()              # NVIDIA's own verdict on the same ideas, recorded only (optional, own thread)
+            health.beat("update")
         except Exception as e:
             save_error(e)
         try:
@@ -102,6 +104,7 @@ def main(background=False):
     from . import vault; threading.Thread(target=vault.loop, daemon=True).start()      # the user's saved assets: own thread, own database
     from . import timemachine; threading.Thread(target=timemachine.loop, daemon=True).start()      # virtual trades on old dates: own thread, own database, once a week
     from . import paperbook; threading.Thread(target=paperbook.loop, daemon=True).start()      # paper account, forecasts and trade notes: own thread, own database
+    from . import health; threading.Thread(target=health.loop, daemon=True).start()      # says so when prices, trades or backups stop
     if not background: threading.Timer(1.5, lambda: open_ui(f"http://127.0.0.1:{port}/")).start()
     print(f"SETOCX is running at http://127.0.0.1:{port}/  (close this window to stop it)")
     srv.run()
