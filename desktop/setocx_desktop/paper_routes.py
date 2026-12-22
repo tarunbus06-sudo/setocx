@@ -90,6 +90,7 @@ def _exit(): time.sleep(0.7); os._exit(0)
 @router.post("/quit")
 def quit_app():
     """SETOCX can run without a window, so it needs a way to be stopped."""
+    (paths.data_dir() / "closed-on-purpose").write_text("Closed by the person. Opening SETOCX removes this file.", encoding="utf-8")      # or the Windows task would open it again (see watch.pyw)
     threading.Thread(target=_exit, daemon=True).start(); return {"ok": True}
 
 @router.post("/paper/decisions")

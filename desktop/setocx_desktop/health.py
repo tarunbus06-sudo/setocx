@@ -19,7 +19,7 @@ def _late(job, now):
 
 def problems(now=None):
     from tradebot import config
-    from . import paperbook, storage, store
+    from . import paperbook, recheck, storage, store
     now = now or time.time(); out = []; c = store.conn()
     try:
         if _late("update", now): out.append(("update", "SETOCX has stopped updating. Close it and open it again."))
@@ -30,6 +30,7 @@ def problems(now=None):
                     out.append((what, f"No new {what} are arriving. Check the internet connection. Open trades can't reach their stop or target until prices return."))
         if _late("trades", now): out.append(("trades", "Virtual trades have stopped updating. Close SETOCX and open it again."))
         elif paperbook.last_error["text"]: out.append(("trades", "Part of the virtual account can't update: " + paperbook.last_error["text"]))
+        if (t := recheck.problem()): out.append(("recheck", t))
         b = storage.backup_state(c, now)
         if b["last"] is None and now - _state["since"] > FIRST or b["last"] and now - b["last"] > BACKUP_LATE and now - _state["since"] > FIRST: out.append(("backup", "Your daily backup has not been made. Check that this drive has free space."))
         if b["copyError"]: out.append(("copy", "The second backup copy failed: " + b["copyError"]))

@@ -295,12 +295,12 @@ def pilot(e, d, now):
 def readiness(d, s, now): return [trust.ready(k, d["books"][k], d["start"], now, s, known) for k in ("you", "bot")]
 
 def overview(now=None):
-    from . import tradenotes
+    from . import tradenotes, trials, truecost
     now = int(now or time.time()); settle(now); bookdb.start(now)
     with vault.engine() as e, bookdb.db() as c:
         d = collect(e, c, now); b, w = d["books"], week_start(now); pw = week_start(w - 86400); s = spy(e, d["start"], now); rc = [t for t in d["real"] if t["ret"] is not None]
         slim = lambda x: x and {"display": vault.display(x["symbol"]), "pnl": x["pnl"]}
-        out = {"generatedAt": now, "autopilot": bookdb.autopilot(c), "startAt": d["start"], "startCash": START, "goal": GOAL, "edge": edge(e, now), "cash": b["you"]["cash"], "ready": readiness(d, s, now), "signals": d["signals"],
+        out = {"generatedAt": now, "autopilot": bookdb.autopilot(c), "startAt": d["start"], "startCash": START, "goal": GOAL, "edge": edge(e, now), "cash": b["you"]["cash"], "ready": readiness(d, s, now), "signals": d["signals"], "trueCost": truecost.report(e, c, d["start"], now), "recheck": bookdb.get(c, "recheck"), "trials": trials.summary(e),
                "books": [{"key": k, "name": n, **{x: b[k][x] for x in ("equity", "profit", "profitPct", "winRate", "drawdownPct", "line")}, "trades": len(b[k]["closed"]), "open": len(b[k]["open"]), "best": slim(b[k]["best"]), "worst": slim(b[k]["worst"]),
                           "leftOut": len(b[k]["leftOut"])} for k, n in BOOKS] + [{"key": "spy", "name": "Just holding SPY", **s, "trades": None, "open": None, "winRate": None, "best": None, "worst": None, "leftOut": 0}],
                "open": [row(t) for t in b["you"]["open"] + d["waiting"]], "closed": [row(t) for t in b["you"]["closed"][::-1][:100]], "missed": [row(t) for t in d["missed"][-10:]],
@@ -322,11 +322,11 @@ _tick = threading.Lock(); last_error = {"text": ""}
 
 def tick(now=None):
     """Moves paper trades forward, scores and makes forecasts, and writes the notes. One failing step never stops the others."""
-    from . import keystore, tradenotes
+    from . import keystore, recheck, tradenotes, truecost
     if not _tick.acquire(blocking=False): return
     try:
         bookdb.start(now); err = []
-        for name, f in (("paper trades", settle), ("forecasts", forecast.tick), ("notes", tradenotes.sync)):
+        for name, f in (("paper trades", settle), ("forecasts", forecast.tick), ("notes", tradenotes.sync), ("second check", recheck.tick), ("real costs", truecost.tick)):
             try: f(now)
             except Exception as x: err.append(f"{name}: " + keystore.redact(f"{type(x).__name__}: {x}")[:160])
         last_error["text"] = "; ".join(err); health.beat("trades")

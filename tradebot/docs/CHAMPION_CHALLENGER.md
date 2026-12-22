@@ -205,3 +205,18 @@ The old start time is kept. Explorer and the time machine keep their own sizing,
 **Hourly drops.** Point 3 of the ready check (biggest drop at most 10%) is measured at every hourly close, open trades included, and no longer only when a trade closes. This can only make the check stricter.
 
 **A known effect.** With half the risk per trade, the same losing streak costs half as much of the account, so the 10% limit is easier to keep unless more trades are open together. The limit is left as registered.
+
+## Amendment 11: measuring real costs, a second calculation, and one list of tests (2026-12-22, before any paper trade of the bot had finished)
+
+Nothing in the engine or in any account, test, limit or check changes. These parts only measure and show.
+
+**Real costs.** For every idea of the bot and of Explorer, the gap between the buying and the selling price is read once when the trade starts and once when it ends, each within 15 minutes. Coins: Coinbase. Stocks: Alpaca's free feed, which
+sees one exchange only. A finished trade is then shown a second time with the measured gap (or the typical one, if it was missed), a broker's fees, borrowing for trades on a falling price, and the pound/dollar rate at both ends.
+Fees for a small private customer, looked up on 2026-12-22: 0.15% a side for stocks (Trading 212, currency conversion) and 0.80% a side for coins (Kraken Pro, taker, lowest tier). Borrowing: a guess of 1% a year for stocks, 0.02% every 4 hours for coins.
+
+**What this already shows.** The registered costs are 0.05% a side for stocks and 0.15% for coins. For a small private customer the fees alone are about 3 and 5 times that. The registered costs stay, so that the running test stays comparable. But a pass
+of the 200-trade test at the registered costs is not enough to use real money. That needs a new amendment with real costs, written before the test ends.
+
+**Second calculation.** `desktop/setocx_desktop/recheck.py` works out the newest 200 finished trades again every day. It was written from the rules, shares no code or numbers with `paper.py`, and a difference is shown as a problem on every page.
+
+**One list of tests.** `docs/TESTS_TRIED.md` lists every test tried, good or bad. A test is added before it is run.
