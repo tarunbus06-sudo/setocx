@@ -169,3 +169,16 @@ def test_backup_dates_and_long_source_messages_in_settings(page):
     outside = """() => [...document.querySelectorAll('#view .card')].flatMap(c => [...c.querySelectorAll('td')]
       .filter(e => !e.closest('.tscroll') && e.getBoundingClientRect().right > c.getBoundingClientRect().right + 1)).length"""
     assert page.evaluate(outside) == 0 and page.errors == []
+
+
+def test_reliability_line_shows_when_settings_opens_first(page):
+    """It was missing when the first self-check answered after Settings was already drawn."""
+    up = {"pct": 99.5, "days": 3, "goalDays": 30, "goal": 99}
+    page.route("**/api/selfcheck*", lambda r: r.fulfill(json={"ok": True, "problems": [], "uptime": up}))
+    page.goto(page.root + "#/settings")
+    page.wait_for_selector("#sxup", state="attached")
+    assert page.inner_text("#sxup") == ""
+    page.fill("#stcopy", "typing")
+    page.clock.run_for(3500)
+    page.wait_for_function("document.querySelector('#sxup').innerText.includes('99.5%')")
+    assert page.input_value("#stcopy") == "typing" and page.errors == []

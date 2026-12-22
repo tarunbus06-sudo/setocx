@@ -40,6 +40,7 @@
       const r = await api("/api/selfcheck");
       D.up = r.uptime;
       p = r.problems;
+      if ($("#sxup")) $("#sxup").innerHTML = upLine(); // only this line: a redraw would clear a key being typed
     } catch (e) {
       p = [{ text: "SETOCX is not answering. If this stays, close it and open it again." }];
     }
@@ -143,7 +144,7 @@
     if (!a) return "";
     return card(
       "Run in the background",
-      `<p class="small mut" style="margin-top:0">SETOCX keeps working when you close its window. It stops when the PC is off or asleep.</p><p>${a.on ? '<span class="tag">ON</span> Starts by itself with Windows, without a window.' : '<span class="tag">OFF</span> Does not start with Windows.'}</p>${upLine()}<div style="display:flex;gap:8px;flex-wrap:wrap">${a.supported ? `<button class="btn sm" data-act="bgset" data-v="${a.on ? "" : "1"}">${a.on ? "Turn off" : "Start with Windows"}</button>` : ""}<button class="btn sec sm" data-act="quitapp">Stop SETOCX</button></div><p class="small" id="m_as"></p>`,
+      `<p class="small mut" style="margin-top:0">SETOCX keeps working when you close its window. It stops when the PC is off or asleep.</p><p>${a.on ? '<span class="tag">ON</span> Starts by itself with Windows, without a window.' : '<span class="tag">OFF</span> Does not start with Windows.'}</p><div id="sxup">${upLine()}</div><div style="display:flex;gap:8px;flex-wrap:wrap">${a.supported ? `<button class="btn sm" data-act="bgset" data-v="${a.on ? "" : "1"}">${a.on ? "Turn off" : "Start with Windows"}</button>` : ""}<button class="btn sec sm" data-act="quitapp">Stop SETOCX</button></div><p class="small" id="m_as"></p>`,
     );
   };
   const startCard = () =>
