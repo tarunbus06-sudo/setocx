@@ -90,6 +90,7 @@ Copyright (c) 2026 the repository owner. All rights reserved. You may download a
 - Tests also run on Windows at GitHub for every change (`.github/workflows/tests.yml`). The screen tests need `desktop/requirements-dev.txt` and Edge or Chrome, and are skipped without them.
 - `requirements-lock.txt` holds the exact package versions SETOCX is tested with. `setup.bat` installs those.
 - **Self-check:** SETOCX says so on every page, and in one Windows message, when prices, virtual trades or backups stop. It can't warn you while it is closed.
+- **Stays open:** `desktop/watch.pyw --install` makes a Windows task that opens SETOCX again within 10 minutes if it closes, and a "Stop SETOCX" shortcut to close it on purpose. `--remove` takes both away.
 - **Backups:** made every day on this PC. Choose a second folder in Settings under Storage, for example a USB stick. Once a week SETOCX checks that the newest copies can be read back. API keys are never in them.
 
 ## Ask SETOCX and the AI council (optional)

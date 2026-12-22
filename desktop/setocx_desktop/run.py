@@ -1,7 +1,7 @@
 """SETOCX local dashboard: starts the engine on 127.0.0.1 and opens the dashboard in your browser."""
 import json, os, socket, subprocess, sys, threading, time, urllib.request, webbrowser
 import uvicorn
-from . import server, single
+from . import paths, server, single
 
 PORT = 8765
 
@@ -94,6 +94,7 @@ def main(background=False):
         time.sleep(2 if not single.windows() else 0)                 # the first copy may be opening its window right now
         if not single.keep_one(): open_ui(f"http://127.0.0.1:{PORT}/")
         return
+    (paths.data_dir() / "closed-on-purpose").unlink(missing_ok=True)          # opened again after "Stop SETOCX" (see watch.pyw)
     if not background: single.close_all()
     port = PORT if port_free(PORT) else 0
     app = server.build_app()
