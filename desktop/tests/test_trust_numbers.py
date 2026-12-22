@@ -195,6 +195,22 @@ def test_gap_is_read_once_at_the_start_and_once_at_the_end(m, monkeypatch):
     assert next(c for c in r["costs"] if c["assetClass"] == "crypto")["real"] == pytest.approx(1.8)
 
 
+def test_the_money_check_uses_only_readings_made_by_then(m):
+    t = {**trade(), "id": "a"}
+    with m.bookdb.db(True) as c:
+        real = truecost.results(c)
+        assert real([t], SUN) == [None]  # no price gap and no pound rate
+        c.executemany("INSERT INTO fx VALUES(?,?)", [(0, 1.25)])
+        put = "INSERT INTO quotes VALUES(?,?,?,?,?,?,?,?)"
+        c.execute(put, ("a", "in", BTC, "crypto", 100, 100.0, 100.2, "test"))
+        c.execute(put, ("z", "in", BTC, "crypto", 900, 100.0, 102.0, "test"))
+        real = truecost.results(c)
+        assert real([t], 99) == [None]
+        early, later = real([t], 500)[0], real([t], 1000)[0]
+        fx = truecost.rates(c)
+    assert early == pytest.approx(truecost.real_life(t, {}, {"crypto": 0.2}, fx)["r"]) and later < early
+
+
 def test_a_late_start_is_not_measured(m):
     idea("a", at=HOUR - 5 * H + 60)
     assert truecost.tick(HOUR - 4 * H + 16 * 60)["readings"] == 0

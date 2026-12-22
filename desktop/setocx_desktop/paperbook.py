@@ -801,8 +801,11 @@ def pilot(e, d, now):
     }
 
 
-def readiness(d, s, now):
-    return [trust.ready(k, d["books"][k], d["start"], now, s, known) for k in ("you", "bot")]
+def readiness(c, d, s, now):
+    from . import truecost
+
+    real = truecost.results(c)
+    return [trust.ready(k, d["books"][k], d["start"], now, s, known, real) for k in ("you", "bot")]
 
 
 def overview(now=None):
@@ -826,7 +829,7 @@ def overview(now=None):
             "goal": GOAL,
             "edge": edge(e, now),
             "cash": b["you"]["cash"],
-            "ready": readiness(d, s, now),
+            "ready": readiness(c, d, s, now),
             "signals": d["signals"],
             "trueCost": truecost.report(e, c, d["start"], now),
             "recheck": bookdb.get(c, "recheck"),

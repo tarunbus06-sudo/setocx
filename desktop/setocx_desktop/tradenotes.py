@@ -221,7 +221,7 @@ def sync(now=None):
         try:
             with vault.engine() as e, bookdb.db() as c:
                 d = paperbook.collect(e, c, now)
-                d["ready"] = paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)
+                d["ready"] = paperbook.readiness(c, d, paperbook.spy(e, d["start"], now), now)
             n = _sync(d, now)
             _state.update(error="", at=now)
             return n

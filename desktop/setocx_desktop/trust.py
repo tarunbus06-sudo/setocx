@@ -1,7 +1,7 @@
-"""Earning trust before real money: the "Ready for real money?" check (ready-v1) and the switch-off for kinds of ideas
+"""Earning trust before real money: the "Ready for real money?" check (ready-v2) and the switch-off for kinds of ideas
 that keep losing (off-v1).
 
-The numbers are registered in tradebot/docs/CHAMPION_CHALLENGER.md, Amendment 7. Both are replayed from the stored
+The numbers are registered in tradebot/docs/CHAMPION_CHALLENGER.md, Amendments 7 and 12. Both are replayed from the stored
 trades every time, so a status can always be explained and nobody can nudge it.
 Nothing here changes the engine or places an order. Green means "passed this practice test", never "will make money"."""
 
@@ -126,9 +126,9 @@ def _without_best(rs):
     return sum(sorted(rs)[: len(rs) - math.ceil(LUCKY * len(rs))])
 
 
-def ready(who, acct, start, now, spy, known):
+def ready(who, acct, start, now, spy, known, real):
     """acct = paperbook.account(...), spy = paperbook.spy(...) (its "line" is daily), known(trade) = when its result
-    could be known."""
+    could be known, real(trades, time) = their results in R with real-life costs, None where a cost is not known."""
     looks, pmax = LOOKS[who]
     done = acct["closed"]
     n = len(done)
@@ -137,6 +137,7 @@ def ready(who, acct, start, now, spy, known):
     held = lambda t: spy["line"][max(0, bisect.bisect_right(ts, t - config.BAR_SECONDS) - 1)][
         "c"
     ]  # SPY's value at t, in the same pounds: only bars that had already ended
+    pays = lambda l, at: None not in (x := real(l, at)) and _avg(x) > 0
     green, passed, why, last, todo, opened = False, None, None, None, list(looks), set()
     eq = peak = acct["line"][0]["c"]
     drop = 0.0
@@ -155,17 +156,24 @@ def ready(who, acct, start, now, spy, known):
         ):  # a look waits for 8 weeks and 20 days, then looks at everything so far
             todo = [x for x in todo if x > m]
             p = learn_ml.mean_gt0_p([{"t": x["filled_at"], "r": x["r"]} for x in done[:m]], seed=9000 + m)
+            rr = real(done[:m], at)
+            pr = None
+            if None not in rr:
+                pr = learn_ml.mean_gt0_p([{"t": x["filled_at"], "r": r} for x, r in zip(done, rr)], seed=9000 + m)
             green = _avg(rs[:m]) > 0 and p < pmax and eq > held(at) and drop >= MAX_DROP and _without_best(rs[:m]) > 0
+            green = green and pr is not None and _avg(rr) > 0 and pr < pmax
             passed, why = (m if green else None), None
-            last = {"n": m, "p": p}
-        elif green and not (eq > held(at) and drop >= MAX_DROP and _avg(rs[:m][-WATCH:]) > 0):
+            last = {"n": m, "p": p, "real": pr}
+        elif green and not (eq > held(at) and drop >= MAX_DROP and _avg(rs[:m][-WATCH:]) > 0 and pays(done[:m], at)):
             green, why = False, "It passed before, but the results got worse since then."
     beats, small, late = (
         acct["equity"] > spy["equity"],
         min(drop, acct["drawdownPct"]) >= MAX_DROP,
         not rs or _avg(rs[-WATCH:]) > 0,
     )
-    if green and not (beats and small and late):
+    rr = real(done, now)
+    unknown = rr.count(None)
+    if green and not (beats and small and late and not unknown and _avg(rr) > 0):
         green, why = False, "It passed before, but the results got worse since then."
     had, nxt = last is not None, todo[0] if todo else None
     days = _days([t["filled_at"] for t in done])
@@ -194,6 +202,26 @@ def ready(who, acct, start, now, spy, known):
                     if had
                     else ""
                 )
+            ),
+        },
+        {
+            "name": "Profit at real costs",
+            "state": st(
+                had and not unknown and _avg(rr) > 0 and last["real"] is not None and last["real"] < pmax, not had
+            ),
+            "text": (
+                "No finished trades"
+                if not n
+                else (
+                    f"A real cost is not known yet for {unknown} of {n} trades"
+                    if unknown
+                    else f"{_avg(rr):+.2f}R per trade with a broker's real costs"
+                )
+            )
+            + (
+                f". Chance this is luck, at the last check: {last['real'] * 100:.1f}%, it must be below {pmax * 100:g}%"
+                if had and last["real"] is not None
+                else ""
             ),
         },
         {

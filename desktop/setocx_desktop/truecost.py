@@ -1,5 +1,5 @@
-"""What the virtual trades would have made with real-life costs (Amendment 11). It only measures and shows: no idea,
-account, test or check uses these numbers.
+"""What the virtual trades would have made with real-life costs (Amendment 11). No idea, account or test uses these
+numbers. The "Ready for real money?" check does: it needs a profit with them too (Amendment 12).
 
 Three things the virtual trades leave out or only assume:
 - the gap between the buying and the selling price, measured once when a trade starts and once when it ends,
@@ -165,6 +165,33 @@ def real_life(t, gaps, typical, fx):
     return {**out, "ret": ret, "r": ret / risk if risk else None}
 
 
+def rates(c):
+    f = c.execute("SELECT ts, rate FROM fx ORDER BY ts").fetchall()
+    return (np.array([x["ts"] for x in f], dtype=float), np.array([x["rate"] for x in f], dtype=float))
+
+
+def results(c):
+    """For the money check: a function (trades, time) that gives each finished trade's result in R with real-life costs,
+    from the price gaps read by that time, so a later reading can't change an old check. None = a cost is not known."""
+    c.executescript(DDL)
+    q = [
+        (r["at"], r["idea_id"], r["side"], r["asset_class"], gap(r["bid"], r["ask"]))
+        for r in c.execute("SELECT * FROM quotes")
+    ]
+    q = [x for x in q if x[4] is not None]
+    fx = rates(c)
+
+    def real(trades, at):
+        seen = [x for x in q if x[0] <= at]
+        g = {(i, side): x for _, i, side, _, x in seen}
+        per = {k: [x[4] for x in seen if x[3] == k] for k in FEE}
+        typical = {k: statistics.median(v) for k, v in per.items() if v}
+        out = [real_life(t, g, typical, fx) for t in trades]
+        return [None if x["spread"] is None or x["currency"] is None else x["r"] for x in out]
+
+    return real
+
+
 def report(e, c, start, now):
     """For the bot and Explorer, stocks and coins apart: the average finished trade as SETOCX counts it, and with
     real-life costs."""
@@ -179,8 +206,7 @@ def report(e, c, start, now):
             g[r["idea_id"], r["side"]] = x
             per[r["asset_class"]].append(x)
     typical = {k: statistics.median(v) for k, v in per.items() if v}
-    f = c.execute("SELECT ts, rate FROM fx ORDER BY ts").fetchall()
-    fx = (np.array([x["ts"] for x in f], dtype=float), np.array([x["rate"] for x in f], dtype=float))
+    fx = rates(c)
     mean = lambda v: round(sum(v) / len(v), 3) if v else None
     groups = []
     for strategy, who in KINDS.items():

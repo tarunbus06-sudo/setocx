@@ -45,7 +45,7 @@ Paste each key in **Settings**, press **Save**, then **Test connection**. Keys a
 
 **Trade memory** writes a note for every trade, rule and day into a folder of plain text files that opens as an [Obsidian](https://obsidian.md) vault. A rule from one trade is only a candidate. It is used only after at least 30 later trades prove it.
 
-**Ready for real money?** My trades has a check that stays on "not yet" until the results hold up: at least 50 finished trades over 8 weeks, a profit that is very unlikely to be luck, more than holding SPY, no drop above 10%, and not just a few lucky trades. Passing is no promise. Kinds of ideas that keep losing are switched off and come back if they recover.
+**Ready for real money?** My trades has a check that stays on "not yet" until the results hold up: at least 50 finished trades over 8 weeks, a profit that is very unlikely to be luck, also with a broker's real costs, more than holding SPY, no drop above 10%, and not just a few lucky trades. Passing is no promise. Kinds of ideas that keep losing are switched off and come back if they recover.
 
 **Autopilot.** On by default, virtual money only. SETOCX trades the best ideas that pass its rules (up to 5 in each round), closes the trades itself, replays old dates every Sunday and writes the notes. It watches 30 stocks and funds and 9 coins. Today shows its report. A second bot, **Explorer**, has its own £10,000 of virtual money and trades much more freely with small amounts, also when a check fails, to find out which checks really help. It is kept apart from the bot's record and the real-money check. You can switch it off on My trades and choose trades yourself. In Settings, **Run in the background** starts SETOCX with Windows, without a window (off until you turn it on), and **Stop SETOCX** stops it.
 
@@ -90,7 +90,7 @@ Copyright (c) 2026 the repository owner. All rights reserved. You may download a
 - Tests also run on Windows at GitHub for every change (`.github/workflows/tests.yml`). The screen tests need `desktop/requirements-dev.txt` and Edge or Chrome, and are skipped without them.
 - `requirements-lock.txt` holds the exact package versions SETOCX is tested with. `setup.bat` installs those.
 - **Self-check:** SETOCX says so on every page, and in one Windows message, when prices, virtual trades or backups stop. It can't warn you while it is closed.
-- **Real costs, a second calculation and all tests tried** are on My trades. See Amendment 11 in `tradebot/docs/CHAMPION_CHALLENGER.md` and the list in `tradebot/docs/TESTS_TRIED.md`.
+- **Real costs, a second calculation and all tests tried** are on My trades. See Amendments 11 and 12 in `tradebot/docs/CHAMPION_CHALLENGER.md` and the list in `tradebot/docs/TESTS_TRIED.md`.
 - **Stays open:** `desktop/watch.pyw --install` makes a Windows task that opens SETOCX again within 10 minutes if it closes, and a "Stop SETOCX" shortcut to close it on purpose. `--remove` takes both away.
 - **Backups:** made every day on this PC. Choose a second folder in Settings under Storage, for example a USB stick. Once a week SETOCX checks that the newest copies can be read back. API keys are never in them.
 

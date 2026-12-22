@@ -315,7 +315,7 @@
             `<div><p style="margin:0 0 10px"><span class="tag ${r.ready ? "BUY" : "WATCH"}">${r.ready ? "PASSED" : "NOT YET"}</span> <b>${r.who === "you" ? "Your choices" : "The bot"}</b></p>${r.points.map((x) => `<div class="tpt">${MK[x.state]}<span><b>${esc(x.name)}</b><br><span class="small mut">${esc(x.text)}</span></span></div>`).join("")}</div>`,
         )
         .join("")}</div>
- <p class="small mut" style="margin:14px 0 0">○ means too early to judge. The rules were fixed before any trade finished, and the check runs only at set numbers of trades, so a lucky week can't turn it green. At a check, the drop and the comparison with SPY use finished trades. Open trades count from then on. Passing is a test of practice results, not a promise. Never use money you can't afford to lose.</p>`,
+ <p class="small mut" style="margin:14px 0 0">○ means too early to judge. The rules were fixed before any trade of the bot finished, and the check runs only at set numbers of trades, so a lucky week can't turn it green. At a check, the drop and the comparison with SPY use finished trades. Open trades count from then on. Passing is a test of practice results, not a promise. Never use money you can't afford to lose.</p>`,
     );
   }
   function kindsOff(p) {
@@ -387,7 +387,7 @@
       `<p style="margin:0 0 10px">The practice trades assume low costs. A small private customer in the UK pays more.</p>
  <div class="tscroll"><table><thead><tr><th>To buy and sell once</th><th class="r">Assumed here</th><th class="r">Real life</th></tr></thead><tbody>${t.costs.map((c) => `<tr><td><b>${CLS[c.assetClass]}</b><br><span class="small mut">Broker ${c.fees.toFixed(2)}%, price gap ${c.gap == null ? "not measured yet" : c.gap.toFixed(2) + "% (" + c.readings + " readings)"}</span></td><td class="r num">${c.assumed.toFixed(2)}%</td><td class="r num">${c.gap == null ? "at least " : ""}${c.real.toFixed(2)}%</td></tr>`).join("")}</tbody></table></div>
  ${g.length ? `<div class="tscroll" style="margin-top:12px"><table><thead><tr><th>Average finished trade</th><th class="r">As counted</th><th class="r">Real costs</th></tr></thead><tbody>${g.map((x) => `<tr><td><b>${WHO[x.who]}, ${CLS[x.assetClass].toLowerCase()}</b> <span class="small mut num">${x.trades}</span><br><span class="small mut">Borrowing ${pct(x.borrow)}, pound/dollar ${pct(x.currency)}</span></td><td class="r">${gain(x.avgR, R2)}</td><td class="r">${gain(x.avgRReal, R2)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="small mut" style="margin:10px 0 0">The effect on results appears when the first trade has finished.</p>'}
- <p class="small mut" style="margin:10px 0 0">Shown for information only: no result or check uses it. Broker prices were looked up on ${day(Date.parse(t.checked) / 1000)}: Trading 212 for stocks, Kraken Pro for coins. The stock price gap comes from one exchange, so it can look wider than it is. Borrowing costs for stocks are a guess. In the UK, products that bet on falling coins are not allowed for private customers.</p>`,
+ <p class="small mut" style="margin:10px 0 0">The practice results don't include it, but the check for real money does: it must also show a profit at real costs. Broker prices were looked up on ${day(Date.parse(t.checked) / 1000)}: Trading 212 for stocks, Kraken Pro for coins. The stock price gap comes from one exchange, so it can look wider than it is. Borrowing costs for stocks are a guess. In the UK, products that bet on falling coins are not allowed for private customers.</p>`,
     );
   }
   function trust(p) {

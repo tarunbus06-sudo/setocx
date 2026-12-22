@@ -842,7 +842,10 @@ def test_luck_rarely_switches_a_kind_off(m):
     )
 
 
-def rec(m, rs, who="you", spy=0.0, per=1, now=None):
+SAME = lambda l, at: [t["r"] for t in l]  # real costs equal to the assumed ones
+
+
+def rec(m, rs, who="you", spy=0.0, per=1, now=None, real=SAME):
     """A finished account with these R results, one trade per day (per = trades a day)."""
     l = [
         T(str(i), SUN + (i // per) * DAY + i % per * H, SUN + (i // per) * DAY + (i % per + 2) * H, float(r) * 5)
@@ -850,7 +853,7 @@ def rec(m, rs, who="you", spy=0.0, per=1, now=None):
     ]
     now = now or SUN + (len(rs) // per + 1) * DAY
     s = {"equity": 10000 + spy, "profit": spy, "line": [{"t": SUN, "c": 10000.0}, {"t": SUN + 10, "c": 10000.0 + spy}]}
-    return m.trust.ready(who, m.pb.account(l, SUN, now), SUN, now, s, m.pb.known)
+    return m.trust.ready(who, m.pb.account(l, SUN, now), SUN, now, s, m.pb.known, real)
 
 
 GOOD = [1.5, 1.2, -1, 1.4, -1, 1.6] * 20
@@ -872,6 +875,20 @@ def test_each_point_can_stop_it(m):
     assert not rec(m, [-0.2] * 57 + [9, 9, 9], per=1)["ready"]  # three lucky trades
     assert not rec(m, [-1.0] * 50 + [4.0] * 50)["ready"]  # a drop of more than 10%
     assert not rec(m, [1, -1] * 30)["ready"]
+
+
+def test_real_costs_can_stop_it(m):
+    point = lambda x: next(p for p in x["points"] if p["name"] == "Profit at real costs")
+    less = lambda c: lambda l, at: [t["r"] - c for t in l]
+    assert rec(m, GOOD[:60], real=less(0.1))["ready"]
+    for c in (0.5, 1.0):  # a profit that could be luck, and a loss
+        x = rec(m, GOOD[:60], real=less(c))
+        assert not x["ready"] and point(x)["state"] == "no" and "did not pass" in x["text"]
+    x = rec(m, GOOD[:60], real=lambda l, at: [None] + [t["r"] for t in l[1:]])
+    assert not x["ready"] and point(x)["state"] == "no" and "not known yet for 1 of 60" in point(x)["text"]
+    late = rec(m, GOOD[:62], real=lambda l, at: [t["r"] - (0 if len(l) < 62 else 9) for t in l])
+    assert not late["ready"] and "got worse" in late["text"]  # green ends when the real average drops below zero
+    assert point(rec(m, []))["state"] == "wait"
 
 
 def test_green_goes_away_when_results_turn(m):
@@ -960,6 +977,7 @@ def test_spy_is_compared_only_with_prices_already_known(m):
         at,
         {"equity": 10000, "profit": 0, "line": [{"t": SUN, "c": 10000.0}, {"t": t, "c": 99999.0}]},
         m.pb.known,
+        SAME,
     )["ready"]
     assert go(at - 60) and not go(at - H)  # a bar that is still running at that moment is not used
 

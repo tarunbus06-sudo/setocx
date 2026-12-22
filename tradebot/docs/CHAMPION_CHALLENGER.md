@@ -220,3 +220,16 @@ of the 200-trade test at the registered costs is not enough to use real money. T
 **Second calculation.** `desktop/setocx_desktop/recheck.py` works out the newest 200 finished trades again every day. It was written from the rules, shares no code or numbers with `paper.py`, and a difference is shown as a problem on every page.
 
 **One list of tests.** `docs/TESTS_TRIED.md` lists every test tried, good or bad. A test is added before it is run.
+
+## Amendment 12: real money needs a profit at real costs (2026-12-22, written with 0 finished trades of the bot and of Explorer at the last check, 12:06 UTC)
+
+Approved by TARUN on 2026-12-22. This is the amendment that Amendment 11 asked for. Nothing in the engine changes: the ideas, the accounts, the 200-trade test, the stop rule and the weekly training stay at the registered costs.
+
+**Ready check (ready-v2).** The check of Amendment 7 gets one more point, for the person and for the bot. At every look, the average result of all finished trades with real-life costs must also be above zero, with the same limit for luck
+as point 1 (p below 0.0125, the bot 0.025, resampling whole days). Green also ends as soon as that average is zero or below. All other points stay, so this can only make the check stricter.
+
+**Real-life costs** are the ones of Amendment 11: the measured gap between the buying and the selling price, broker fees of 0.15% a side for stocks and 0.80% for coins, borrowing for trades on a falling price, and the pound/dollar rate at both ends.
+A trade without its own gap reading gets the middle value of its asset class. Only readings made by the time of a look count for it, so a later reading can't change an old result. If a cost is not known for any trade, the look is not passed.
+Lower fees or a different broker need a new amendment, written before the next look.
+
+**Not covered.** Point 2 (more than SPY) still compares at the registered costs. Betting on falling coins is not open to private customers in the UK, so those trades could not be copied with real money whatever this check says.

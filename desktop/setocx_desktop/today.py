@@ -487,7 +487,7 @@ def overview(now=None):
             "edge": paperbook.edge(e, now),
             "ready": [
                 {k: r[k] for k in ("who", "ready", "text")}
-                for r in paperbook.readiness(d, paperbook.spy(e, d["start"], now), now)
+                for r in paperbook.readiness(c, d, paperbook.spy(e, d["start"], now), now)
             ],
             "ideas": ideas,
             "near": near,
