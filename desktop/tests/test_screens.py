@@ -149,3 +149,23 @@ def test_second_backup_folder_can_be_set_on_the_settings_page(page, tmp_path_fac
     page.click("[data-act=stsave]")
     page.wait_for_function("document.querySelector('#view').innerText.includes('Second copy is on')")
     assert (d / "SETOCX-backup").is_dir() and page.errors == []
+
+
+def test_backup_dates_and_long_source_messages_in_settings(page):
+    """Two old faults: backup dates shown as January, and a long status that ran out of its card."""
+    feed = page.request.get(page.root + "api/feed").json()
+    feed["sources"].append(
+        {"name": "coindesk", "lastOkAt": feed["generatedAt"], "fault": True, "error": "Too many requests: " + "x" * 120}
+    )
+    page.route("**/api/feed*", lambda r: r.fulfill(json=feed))
+    page.set_viewport_size({"width": 1000, "height": 900})
+    show(page, "settings")
+    page.wait_for_selector("#stcopy")
+    page.click("[data-act=stsave]")
+    page.wait_for_function("document.querySelector('#view').innerText.includes('Last backup')")
+    text = page.inner_text("#view")
+    today = time.strftime("%d %b", time.gmtime())
+    assert f"Last backup: {today}" in text and f"Restore test passed {today}" in text
+    outside = """() => [...document.querySelectorAll('#view .card')].flatMap(c => [...c.querySelectorAll('td')]
+      .filter(e => !e.closest('.tscroll') && e.getBoundingClientRect().right > c.getBoundingClientRect().right + 1)).length"""
+    assert page.evaluate(outside) == 0 and page.errors == []
