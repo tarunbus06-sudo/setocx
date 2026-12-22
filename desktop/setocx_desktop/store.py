@@ -1,4 +1,5 @@
 """Non-secret app state (spend cap, AI cache, AI usage log) in the same SQLite file as the engine."""
+
 import json, time
 from tradebot import db
 
@@ -11,12 +12,18 @@ CREATE TABLE IF NOT EXISTS ai_usage(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL);
 """
 
+
 def conn():
-    c = db.connect(); c.executescript(DDL); return c
+    c = db.connect()
+    c.executescript(DDL)
+    return c
+
 
 def get_setting(c, k, default=None):
     r = c.execute("SELECT v FROM app_settings WHERE k=?", (k,)).fetchone()
     return json.loads(r["v"]) if r else default
 
+
 def set_setting(c, k, v):
-    c.execute("INSERT INTO app_settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v))); c.commit()
+    c.execute("INSERT INTO app_settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
+    c.commit()

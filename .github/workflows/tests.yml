@@ -30,6 +30,8 @@ jobs:
           python -m venv $env:RUNNER_TEMP\venv
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -m pip install -r desktop/requirements-dev.txt -c requirements-lock.txt
           "$env:RUNNER_TEMP\venv\Scripts" >> $env:GITHUB_PATH
+      - name: Code layout
+        run: python -m black --check -q desktop tradebot tools
       - name: Tests
         working-directory: ${{ matrix.part }}
         run: python -m pytest -q --durations=5

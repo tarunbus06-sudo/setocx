@@ -1,5 +1,6 @@
 """API keys live in the OS credential store (Windows Credential Manager) via `keyring`.
 Never written to files, never logged, never returned by the API (only 'is set' flags)."""
+
 import re
 import keyring
 from keyring.errors import KeyringError
@@ -7,15 +8,19 @@ from keyring.errors import KeyringError
 SERVICE = "SETOCX"
 FIELDS = {"alpaca": ("key", "secret"), "finnhub": ("key",), "nvidia": ("key",), "gemini": ("key",)}
 
+
 class KeystoreError(Exception):
     pass
+
 
 def _name(provider, field):
     return f"{provider}.{field}"
 
+
 def _check(provider):
     if provider not in FIELDS:
         raise KeystoreError("unknown provider")
+
 
 def get(provider, field="key"):
     _check(provider)
@@ -23,6 +28,7 @@ def get(provider, field="key"):
         return keyring.get_password(SERVICE, _name(provider, field)) or ""
     except KeyringError as e:
         raise KeystoreError("Secure key storage is not available on this PC") from e
+
 
 def set_(provider, values: dict):
     _check(provider)
@@ -38,6 +44,7 @@ def set_(provider, values: dict):
     except KeyringError as e:
         raise KeystoreError("Secure key storage is not available on this PC") from e
 
+
 def delete(provider):
     _check(provider)
     for f in FIELDS[provider]:
@@ -46,14 +53,17 @@ def delete(provider):
         except KeyringError:
             pass
 
+
 def is_set(provider):
     try:
         return all(get(provider, f) for f in FIELDS[provider])
     except KeystoreError:
         return False
 
+
 def status():
     return {p: is_set(p) for p in FIELDS}
+
 
 def all_secrets():
     out = []
@@ -67,6 +77,7 @@ def all_secrets():
                 out.append(v)
     return out
 
+
 def redact(text, extra=()):
     """Remove any stored secret from text before it is shown or logged."""
     s = str(text)
@@ -75,9 +86,11 @@ def redact(text, extra=()):
             s = s.replace(v, "***")
     return s
 
+
 def apply_to_engine():
     """Load stored keys into the engine's config (in memory only; nothing is put in env vars or files)."""
     from tradebot import config
+
     config.ALPACA_KEY_ID = get("alpaca", "key")
     config.ALPACA_SECRET_KEY = get("alpaca", "secret")
     config.FINNHUB_API_KEY = get("finnhub", "key")
