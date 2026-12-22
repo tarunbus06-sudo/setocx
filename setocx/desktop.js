@@ -11,7 +11,7 @@ const msg=(id,ok,t)=>{const el=document.getElementById(id);if(el)el.innerHTML=t?
 async function load(){try{D.app=await api('/api/app');D.ai=await api('/api/ai/status');D.bt=await api('/api/backtest/status');D.st=await api('/api/storage')}catch(e){}try{D.as=await api('/api/autostart')}catch(e){}}
 /* ---- self-check: one line above every page while something has stopped ---- */
 async function check(){let p;try{p=(await api('/api/selfcheck')).problems}catch(e){p=[{text:'SETOCX is not answering. If this stays, close it and open it again.'}]}
- let b=$('#sxhealth');const v=$('#view');if(!v)return;if(!b){b=document.createElement('div');b.id='sxhealth';b.setAttribute('role','status');v.before(b)}
+ let b=$('#sxhealth');const v=$('#view');if(!v)return setTimeout(check,1000);if(!b){b=document.createElement('div');b.id='sxhealth';b.setAttribute('role','status');v.before(b)}
  b.innerHTML=p.map(x=>`<div class="note" style="margin:16px 28px 0">${esc(x.text)}</div>`).join('')}
 setTimeout(check,3000);setInterval(check,60000);
 /* ---- key rows ---- */

@@ -64,7 +64,7 @@ def test_second_copy_and_restore_test(st, tmp_path_factory):
     x = sqlite3.connect(home / "paper.db"); x.execute("CREATE TABLE IF NOT EXISTS probe(v)"); x.execute("INSERT INTO probe VALUES(7)"); x.commit(); x.close()
     b = save(str(other)).json()["backup"]; t = other / "SETOCX-backup"
     assert b["folder"] == str(other) and b["restoreTest"]["ok"] and b["restoreTest"]["rows"] >= 1 and not b["copyError"]
-    assert sqlite3.connect(next(t.glob("paper-*.db"))).execute("SELECT v FROM probe").fetchall() == [(7,)]
+    x = sqlite3.connect(next(t.glob("paper-*.db"))); assert x.execute("SELECT v FROM probe").fetchall() == [(7,)]; x.close()
     next(t.glob("paper-*.db")).write_bytes(b"not a database" * 500)
     r = storage.restore_test(db, force=True); assert not r["ok"] and "paper-" in r["error"] and storage.backup_state(db)["restoreError"]
     for f in t.iterdir(): f.unlink()
